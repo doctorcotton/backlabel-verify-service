@@ -1,0 +1,36 @@
+import asyncio
+
+from httpx import ASGITransport, AsyncClient
+
+from backlabel_verify_service.presentation.api import create_app
+
+
+async def test_get_task_response_contains_timestamps_and_artifact_index() -> None:
+    transport = ASGITransport(app=create_app())
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/v1/verify",
+            data={
+                "documentId": "doc-pass",
+                "pipelineProfile": "ocr_only",
+                "debug": "true",
+            },
+            files={"file": ("label.png", b"fake-image", "image/png")},
+        )
+        assert response.status_code == 202
+        task_id = response.json()["taskId"]
+
+        task_response = None
+        for _ in range(20):
+            task_response = await client.get(f"/api/v1/tasks/{task_id}")
+            if task_response.json()["status"] == "SUCCEEDED":
+                break
+            await asyncio.sleep(0.01)
+
+        assert task_response is not None
+        payload = task_response.json()
+        assert "createdAt" in payload
+        assert "finishedAt" in payload
+        assert "error" in payload
+        assert "report" in payload
+        assert "artifacts" in payload["report"]

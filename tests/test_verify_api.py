@@ -2,11 +2,11 @@ import asyncio
 
 from httpx import ASGITransport, AsyncClient
 
-from backlabel_verify_service.app import app
+from backlabel_verify_service.presentation.api import create_app
 
 
 async def test_verify_flow_returns_async_task_and_queryable_result() -> None:
-    transport = ASGITransport(app=app)
+    transport = ASGITransport(app=create_app())
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         response = await client.post(
             "/api/v1/verify",
@@ -19,7 +19,9 @@ async def test_verify_flow_returns_async_task_and_queryable_result() -> None:
         )
 
         assert response.status_code == 202
-        task_id = response.json()["taskId"]
+        payload = response.json()
+        task_id = payload["taskId"]
+        assert response.headers["x-trace-id"] == payload["traceId"]
 
         task_response = None
         for _ in range(20):
@@ -31,6 +33,7 @@ async def test_verify_flow_returns_async_task_and_queryable_result() -> None:
         assert task_response is not None
         assert task_response.status_code == 200
         payload = task_response.json()
+        assert task_response.headers["x-trace-id"] == payload["traceId"]
         assert payload["status"] == "SUCCEEDED"
         assert payload["report"]["status"] == "PASS"
         assert payload["report"]["pipelineProfile"] == "ocr_then_llm"
@@ -39,11 +42,18 @@ async def test_verify_flow_returns_async_task_and_queryable_result() -> None:
 
         artifacts_response = await client.get(f"/api/v1/tasks/{task_id}/artifacts")
         assert artifacts_response.status_code == 200
+        assert artifacts_response.headers["x-trace-id"] == payload["traceId"]
         assert len(artifacts_response.json()["items"]) == 5
+
+        metrics_response = await client.get("/metrics")
+        assert metrics_response.status_code == 200
+        assert metrics_response.headers["content-type"].startswith("text/plain")
+        assert 'backlabel_verify_tasks_total{pipeline_profile="ocr_then_llm",status="succeeded"} 1.0' in metrics_response.text
+        assert 'backlabel_verify_provider_duration_ms_count{pipeline_profile="ocr_then_llm",provider_name="mock-llm",stage_name="llm_structuring",status="succeeded"} 1.0' in metrics_response.text
 
 
 async def test_pipelines_endpoint_and_benchmark_endpoint_return_supported_profiles() -> None:
-    transport = ASGITransport(app=app)
+    transport = ASGITransport(app=create_app())
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         pipelines_response = await client.get("/api/v1/pipelines")
         assert pipelines_response.status_code == 200

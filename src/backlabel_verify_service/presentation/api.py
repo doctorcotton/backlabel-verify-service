@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from backlabel_verify_service.application.models import VerificationTask
 from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.domain.models import PipelineProfile
+from backlabel_verify_service.presentation.schemas import ArtifactReferencePayload, TaskPayload, VerificationErrorPayload
 
 
 def create_api_router(service: VerificationApplicationService) -> APIRouter:
@@ -25,7 +27,7 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         pipelineProfile: PipelineProfile = Form(...),
         templateId: str | None = Form(default=None),
         debug: bool = Form(default=False),
-    ) -> dict[str, str]:
+    ) -> JSONResponse:
         task = await service.submit_task(
             filename=file.filename or "uploaded-file",
             file_bytes=await file.read(),
@@ -35,20 +37,26 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
             debug=debug,
         )
         await service.launch_task(task.task_id)
-        return {"taskId": task.task_id, "traceId": task.trace_id}
+        return JSONResponse(
+            status_code=202,
+            content={"taskId": task.task_id, "traceId": task.trace_id},
+            headers={"X-Trace-Id": task.trace_id},
+        )
 
     @router.get("/tasks/{task_id}")
-    async def get_task(task_id: str) -> dict[str, object]:
+    async def get_task(task_id: str, response: Response) -> dict[str, object]:
         task = await service.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
+        response.headers["X-Trace-Id"] = task.trace_id
         return serialize_task(task)
 
     @router.get("/tasks/{task_id}/artifacts")
-    async def get_artifacts(task_id: str) -> dict[str, object]:
+    async def get_artifacts(task_id: str, response: Response) -> dict[str, object]:
         task = await service.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
+        response.headers["X-Trace-Id"] = task.trace_id
         artifacts = await service.list_artifacts(task_id)
         return {
             "items": [
@@ -57,7 +65,8 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
                     "stageName": artifact.stage_name,
                     "providerName": artifact.provider_name,
                     "contentType": artifact.content_type,
-                    "content": artifact.content,
+                    "storageUri": artifact.storage_uri,
+                    "summary": artifact.summary,
                 }
                 for artifact in artifacts
             ]
@@ -85,19 +94,34 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
 def create_app(service: VerificationApplicationService | None = None) -> FastAPI:
     resolved_service = service or VerificationApplicationService.build_default()
     app = FastAPI(title="Backlabel Verify Service")
+
+    @app.get("/metrics")
+    async def metrics() -> PlainTextResponse:
+        return PlainTextResponse(resolved_service.render_metrics())
+
     app.include_router(create_api_router(resolved_service))
     return app
 
 
 def serialize_task(task: VerificationTask) -> dict[str, object]:
-    payload: dict[str, object] = {
-        "taskId": task.task_id,
-        "traceId": task.trace_id,
-        "documentId": task.document_id,
-        "pipelineProfile": task.pipeline_profile.value,
-        "status": task.status.value,
-        "errorMessage": task.error_message,
-    }
+    payload = TaskPayload(
+        taskId=task.task_id,
+        traceId=task.trace_id,
+        documentId=task.document_id,
+        pipelineProfile=task.pipeline_profile.value,
+        status=task.status.value,
+        createdAt=task.created_at.isoformat(),
+        finishedAt=task.finished_at.isoformat() if task.finished_at is not None else None,
+        error=(
+            VerificationErrorPayload(
+                code=task.error.code,
+                message=task.error.message,
+                retryable=task.error.retryable,
+            )
+            if task.error is not None
+            else None
+        ),
+    ).model_dump()
     if task.report is not None:
         payload["report"] = {
             "status": task.report.status.value,
@@ -119,6 +143,17 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
                     "diffs": item.diffs,
                 }
                 for item in task.report.items
+            ],
+            "artifacts": [
+                ArtifactReferencePayload(
+                    artifactId=artifact.artifact_id,
+                    stageName=artifact.stage_name,
+                    providerName=artifact.provider_name,
+                    contentType=artifact.content_type,
+                    storageUri=artifact.storage_uri,
+                    summary=artifact.summary,
+                ).model_dump()
+                for artifact in task.report.artifacts
             ],
         }
     return payload

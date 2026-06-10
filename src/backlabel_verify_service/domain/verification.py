@@ -61,6 +61,8 @@ def compare_extractions(
                 provider_name=extraction_item.provider_name,
                 confidence=extraction_item.confidence,
                 pipeline_profile=extraction_item.pipeline_profile,
+                source_stage=extraction_item.source_stage,
+                bounding_box=extraction_item.evidence_bbox,
             )
             if extraction_item is not None
             else None

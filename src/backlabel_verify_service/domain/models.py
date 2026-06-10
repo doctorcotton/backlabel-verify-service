@@ -23,12 +23,46 @@ class ExpectedField:
 
 
 @dataclass(slots=True)
+class BoundingBox:
+    left: float
+    top: float
+    width: float
+    height: float
+
+
+@dataclass(slots=True)
+class ArtifactReference:
+    artifact_id: str
+    stage_name: str
+    provider_name: str
+    content_type: str
+    storage_uri: str
+    summary: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class ArtifactStoragePointer:
+    storage_key: str
+    storage_uri: str
+    content_length: int
+
+
+@dataclass(slots=True)
+class VerificationError:
+    code: str
+    message: str
+    retryable: bool
+
+
+@dataclass(slots=True)
 class CanonicalExtractionItem:
     field_key: str
     text: str
     confidence: float
     provider_name: str
     pipeline_profile: PipelineProfile
+    evidence_bbox: BoundingBox | None = None
+    source_stage: str = "unknown"
     ocr_raw_text: str | None = None
     llm_corrected_text: str | None = None
 
@@ -38,6 +72,8 @@ class VerificationEvidence:
     provider_name: str
     confidence: float
     pipeline_profile: PipelineProfile
+    source_stage: str
+    bounding_box: BoundingBox | None = None
 
 
 @dataclass(slots=True)
@@ -66,3 +102,4 @@ class VerificationReport:
     summary: VerificationSummary
     items: list[VerificationItem]
     pipeline_profile: PipelineProfile
+    artifacts: list[ArtifactReference] = field(default_factory=list)
