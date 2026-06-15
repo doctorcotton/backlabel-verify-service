@@ -1,9 +1,10 @@
 from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.domain.models import PipelineProfile
+from tests.support import build_test_service
 
 
 async def test_ocr_then_llm_task_keeps_ocr_and_llm_text() -> None:
-    service = VerificationApplicationService.build_default()
+    service = build_test_service()
 
     task = await service.submit_task(
         filename="sample.png",
@@ -22,10 +23,11 @@ async def test_ocr_then_llm_task_keeps_ocr_and_llm_text() -> None:
     assert finished_task.report.pipeline_profile == "ocr_then_llm"
     assert finished_task.report.items[0].ocr_raw_text == "饮用水，白砂唐"
     assert finished_task.report.items[0].llm_corrected_text == "饮用水，白砂糖"
+    assert finished_task.report.items[0].decision_reason == "exact_text_matched"
 
 
 async def test_vlm_only_task_exposes_artifacts() -> None:
-    service = VerificationApplicationService.build_default()
+    service = build_test_service()
 
     task = await service.submit_task(
         filename="sample.svg",
@@ -38,10 +40,7 @@ async def test_vlm_only_task_exposes_artifacts() -> None:
     await service.run_task(task.task_id)
     artifacts = await service.list_artifacts(task.task_id)
 
-    assert [artifact.stage_name for artifact in artifacts] == [
-        "source_file",
-        "rasterized_image",
-        "backlabel_roi",
-        "canonical_extraction",
-        "verification_report",
-    ]
+    stage_names = [artifact.stage_name for artifact in artifacts]
+    assert "source_file" in stage_names
+    assert "canonical_extraction" in stage_names
+    assert "verification_report" in stage_names

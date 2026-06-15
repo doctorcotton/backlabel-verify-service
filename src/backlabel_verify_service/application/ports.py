@@ -1,16 +1,31 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol
 
-from backlabel_verify_service.application.models import VerificationTask
-from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.domain.models import ArtifactReference, ArtifactStoragePointer, CanonicalExtractionItem, ExpectedField, PipelineProfile
+from backlabel_verify_service.application.models import TaskStatus, VerificationTask
+from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineRunResult
+from backlabel_verify_service.domain.models import (
+    ArtifactReference,
+    ArtifactStoragePointer,
+    ExpectedField,
+    OcrProviderResult,
+    PipelineProfile,
+    TextPostProcessResult,
+)
 
 
 class TaskRepository(Protocol):
     async def save_task(self, task: VerificationTask) -> None: ...
     async def get_task(self, task_id: str) -> VerificationTask | None: ...
     async def update_task(self, task: VerificationTask) -> None: ...
+    async def claim_task(
+        self,
+        task_id: str,
+        *,
+        from_statuses: tuple[TaskStatus, ...],
+        started_at: datetime,
+    ) -> VerificationTask | None: ...
 
 
 class ExpectedFieldProvider(Protocol):
@@ -28,20 +43,56 @@ class ArtifactContentStore(Protocol):
     async def get_bytes(self, storage_key: str) -> bytes | None: ...
 
 
+class JobDispatcher(Protocol):
+    async def dispatch(self, task_id: str) -> None: ...
+
+
+class OcrProvider(Protocol):
+    provider_name: str
+    model_profile: str
+
+    async def recognize(self, context: PipelineContext) -> OcrProviderResult: ...
+
+
+class TextPostProcessor(Protocol):
+    provider_name: str
+
+    async def process(
+        self,
+        *,
+        field_key: str,
+        ocr_text: str,
+        context: PipelineContext,
+    ) -> TextPostProcessResult: ...
+
+
 class PipelineRunner(Protocol):
     profile: PipelineProfile
     providers: list[str]
 
-    async def run(self, context: PipelineContext) -> list[CanonicalExtractionItem]: ...
+    async def run(self, context: PipelineContext) -> PipelineRunResult: ...
 
 
 class TelemetryRecorder(Protocol):
     def record_event(self, name: str, **payload: object) -> None: ...
+    def record_task_queued(self, *, pipeline_profile: str, status: str) -> None: ...
     def record_task_finished(self, *, pipeline_profile: str, status: str, total_duration_ms: float) -> None: ...
-    def record_provider_stage(self, *, pipeline_profile: str, provider_name: str, stage_name: str, status: str, duration_ms: float) -> None: ...
+    def record_provider_stage(
+        self,
+        *,
+        trace_id: str,
+        task_id: str,
+        pipeline_profile: str,
+        provider_name: str,
+        stage_name: str,
+        status: str,
+        duration_ms: float,
+    ) -> None: ...
     def record_artifact_stored(
         self,
         *,
+        trace_id: str,
+        task_id: str,
         pipeline_profile: str,
         provider_name: str,
         stage_name: str,

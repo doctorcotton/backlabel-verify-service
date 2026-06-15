@@ -6,7 +6,12 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from backlabel_verify_service.application.models import VerificationTask
 from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.domain.models import PipelineProfile
-from backlabel_verify_service.presentation.schemas import ArtifactReferencePayload, TaskPayload, VerificationErrorPayload
+from backlabel_verify_service.presentation.schemas import (
+    ArtifactReferencePayload,
+    TaskPayload,
+    VerificationErrorPayload,
+    VerificationEvidencePayload,
+)
 
 
 def create_api_router(service: VerificationApplicationService) -> APIRouter:
@@ -36,7 +41,6 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
             template_id=templateId,
             debug=debug,
         )
-        await service.launch_task(task.task_id)
         return JSONResponse(
             status_code=202,
             content={"taskId": task.task_id, "traceId": task.trace_id},
@@ -111,6 +115,7 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
         pipelineProfile=task.pipeline_profile.value,
         status=task.status.value,
         createdAt=task.created_at.isoformat(),
+        startedAt=task.started_at.isoformat() if task.started_at is not None else None,
         finishedAt=task.finished_at.isoformat() if task.finished_at is not None else None,
         error=(
             VerificationErrorPayload(
@@ -138,9 +143,31 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
                     "expectedText": item.expected_text,
                     "actualText": item.actual_text,
                     "status": item.status.value,
+                    "matchedRule": item.matched_rule,
+                    "decisionReason": item.decision_reason,
                     "ocrRawText": item.ocr_raw_text,
                     "llmCorrectedText": item.llm_corrected_text,
                     "diffs": item.diffs,
+                    "evidence": (
+                        VerificationEvidencePayload(
+                            providerName=item.evidence.provider_name,
+                            confidence=item.evidence.confidence,
+                            pipelineProfile=item.evidence.pipeline_profile.value,
+                            sourceStage=item.evidence.source_stage,
+                            boundingBox=(
+                                {
+                                    "left": item.evidence.bounding_box.left,
+                                    "top": item.evidence.bounding_box.top,
+                                    "width": item.evidence.bounding_box.width,
+                                    "height": item.evidence.bounding_box.height,
+                                }
+                                if item.evidence is not None and item.evidence.bounding_box is not None
+                                else None
+                            ),
+                        ).model_dump()
+                        if item.evidence is not None
+                        else None
+                    ),
                 }
                 for item in task.report.items
             ],

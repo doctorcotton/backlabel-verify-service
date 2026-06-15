@@ -102,6 +102,15 @@ class InMemoryTelemetryRecorder:
     def record_event(self, name: str, **payload: object) -> None:
         self.events.append({"name": name, **payload})
 
+    def record_task_queued(self, *, pipeline_profile: str, status: str) -> None:
+        self._registry.inc_counter(
+            "backlabel_verify_task_queue_total",
+            {
+                "pipeline_profile": pipeline_profile,
+                "status": status,
+            },
+        )
+
     def record_task_finished(self, *, pipeline_profile: str, status: str, total_duration_ms: float) -> None:
         labels = {
             "pipeline_profile": pipeline_profile,
@@ -119,6 +128,8 @@ class InMemoryTelemetryRecorder:
     def record_provider_stage(
         self,
         *,
+        trace_id: str,
+        task_id: str,
         pipeline_profile: str,
         provider_name: str,
         stage_name: str,
@@ -126,6 +137,8 @@ class InMemoryTelemetryRecorder:
         duration_ms: float,
     ) -> None:
         payload = {
+            "trace_id": trace_id,
+            "task_id": task_id,
             "pipeline_profile": pipeline_profile,
             "provider_name": provider_name,
             "stage_name": stage_name,
@@ -149,6 +162,8 @@ class InMemoryTelemetryRecorder:
     def record_artifact_stored(
         self,
         *,
+        trace_id: str,
+        task_id: str,
         pipeline_profile: str,
         provider_name: str,
         stage_name: str,
@@ -156,6 +171,8 @@ class InMemoryTelemetryRecorder:
         content_length: int,
     ) -> None:
         payload = {
+            "trace_id": trace_id,
+            "task_id": task_id,
             "pipeline_profile": pipeline_profile,
             "provider_name": provider_name,
             "stage_name": stage_name,

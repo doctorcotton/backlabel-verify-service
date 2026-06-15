@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable
+from dataclasses import dataclass, field
 
-from backlabel_verify_service.domain.models import PipelineProfile
-
-
-ProviderStageRecorder = Callable[[str, str, float, str], None]
+from backlabel_verify_service.domain.models import CanonicalExtractionItem, ExpectedField, PipelineProfile
 
 
 @dataclass(slots=True)
 class PipelineContext:
+    # pipeline 上下文只暴露执行所需的领域入参，不暴露仓储细节。
     task_id: str
     trace_id: str
     filename: str
@@ -19,17 +16,37 @@ class PipelineContext:
     template_id: str | None
     debug: bool
     pipeline_profile: PipelineProfile
-    provider_stage_recorder: ProviderStageRecorder
+    expected_fields: list[ExpectedField]
 
-    def record_provider_stage(
-        self,
-        *,
-        provider_name: str,
-        stage_name: str,
-        duration_ms: float,
-        status: str = "succeeded",
-    ) -> None:
-        self.provider_stage_recorder(provider_name, stage_name, duration_ms, status)
+
+@dataclass(slots=True)
+class StageArtifact:
+    stage_name: str
+    provider_name: str
+    content_type: str
+    content: str
+    always_include: bool = False
+    summary: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class StageMetric:
+    stage_name: str
+    provider_name: str
+    status: str
+    duration_ms: float
+
+
+@dataclass(slots=True)
+class PipelineRunResult:
+    extraction_items: list[CanonicalExtractionItem]
+    stage_artifacts: list[StageArtifact] = field(default_factory=list)
+    stage_metrics: list[StageMetric] = field(default_factory=list)
+    provider_events: list[dict[str, object]] = field(default_factory=list)
+
+
+class PipelineNotSupportedError(LookupError):
+    pass
 
 
 class PipelineRegistry:
@@ -37,7 +54,10 @@ class PipelineRegistry:
         self._runners = {runner.profile: runner for runner in runners}
 
     def get_runner(self, profile: PipelineProfile) -> object:
-        return self._runners[profile]
+        runner = self._runners.get(profile)
+        if runner is None:
+            raise PipelineNotSupportedError(profile.value)
+        return runner
 
     def list_capabilities(self) -> list[dict[str, object]]:
         return [

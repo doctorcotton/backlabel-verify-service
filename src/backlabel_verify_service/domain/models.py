@@ -16,10 +16,16 @@ class VerificationStatus(StrEnum):
     REVIEW = "REVIEW"
 
 
+class ComparisonRule(StrEnum):
+    EXACT_MATCH = "exact_match"
+
+
 @dataclass(slots=True)
 class ExpectedField:
     field_key: str
     expected_text: str
+    comparison_rule: ComparisonRule
+    review_confidence_threshold: float
 
 
 @dataclass(slots=True)
@@ -28,6 +34,29 @@ class BoundingBox:
     top: float
     width: float
     height: float
+
+
+@dataclass(slots=True)
+class RecognizedTextLine:
+    text: str
+    confidence: float
+    provider_name: str
+    bounding_box: BoundingBox
+    polygon: tuple[tuple[float, float], ...]
+
+
+@dataclass(slots=True)
+class OcrProviderResult:
+    lines: list[RecognizedTextLine]
+    artifact_json: str
+    summary: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class TextPostProcessResult:
+    text: str
+    confidence: float
+    provider_name: str
 
 
 @dataclass(slots=True)
@@ -82,6 +111,8 @@ class VerificationItem:
     expected_text: str
     actual_text: str
     status: VerificationStatus
+    matched_rule: str
+    decision_reason: str
     ocr_raw_text: str | None = None
     llm_corrected_text: str | None = None
     diffs: list[dict[str, str]] = field(default_factory=list)

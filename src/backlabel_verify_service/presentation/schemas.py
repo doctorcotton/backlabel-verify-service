@@ -22,6 +22,16 @@ class VerificationErrorPayload(BaseModel):
     retryable: bool
 
 
+class VerificationEvidencePayload(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    providerName: str
+    confidence: float
+    pipelineProfile: str
+    sourceStage: str
+    boundingBox: dict[str, float] | None = None
+
+
 class TaskPayload(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -31,6 +41,7 @@ class TaskPayload(BaseModel):
     pipelineProfile: str
     status: str
     createdAt: str
+    startedAt: str | None
     finishedAt: str | None
     error: VerificationErrorPayload | None = None
     report: dict[str, object] | None = None

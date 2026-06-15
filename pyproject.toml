@@ -7,7 +7,7 @@ name = "backlabel-verify-service"
 version = "0.1.0"
 description = "包装背标文字核对服务"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 dependencies = [
   "fastapi>=0.116.0,<1.0.0",
   "httpx>=0.28.0,<1.0.0",
@@ -20,6 +20,10 @@ dependencies = [
 dev = [
   "pytest>=8.4.0,<9.0.0",
   "pytest-asyncio>=1.0.0,<2.0.0",
+]
+paddle = [
+  "paddlepaddle==3.3.0",
+  "paddleocr",
 ]
 
 [tool.pytest.ini_options]

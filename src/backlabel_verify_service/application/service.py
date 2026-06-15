@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-import asyncio
-
 from backlabel_verify_service.application.models import VerificationTask
 from backlabel_verify_service.application.pipeline_registry import PipelineRegistry
+from backlabel_verify_service.application.ports import OcrProvider, TextPostProcessor
 from backlabel_verify_service.application.repository import InMemoryTaskRepository
 from backlabel_verify_service.application.use_cases import VerifyDocumentUseCase
 from backlabel_verify_service.data.artifact_store import InMemoryArtifactContentStore, InMemoryArtifactIndexRepository
 from backlabel_verify_service.data.expected_field_provider import MockExpectedFieldProvider
-from backlabel_verify_service.data.pipeline_runners import MockOcrOnlyRunner, MockOcrThenLlmRunner, MockVlmOnlyRunner
+from backlabel_verify_service.data.job_dispatcher import InMemoryJobDispatcher
+from backlabel_verify_service.data.paddle_ocr_provider import PaddleOcrProvider
+from backlabel_verify_service.data.pipeline_runners import MockVlmOnlyRunner, PaddleOcrOnlyRunner, PaddleOcrThenLlmRunner
+from backlabel_verify_service.data.text_post_processors import MockTextPostProcessor
 from backlabel_verify_service.domain.models import ArtifactReference, PipelineProfile
 from backlabel_verify_service.observability.telemetry import InMemoryTelemetryRecorder
 
@@ -19,25 +21,38 @@ class VerificationApplicationService:
         self._use_case = use_case
 
     @classmethod
-    def build_default(cls) -> "VerificationApplicationService":
+    def build_default(
+        cls,
+        *,
+        ocr_provider: OcrProvider | None = None,
+        text_post_processor: TextPostProcessor | None = None,
+    ) -> "VerificationApplicationService":
         repository = InMemoryTaskRepository()
         artifact_index_repository = InMemoryArtifactIndexRepository()
         artifact_content_store = InMemoryArtifactContentStore()
+        job_dispatcher = InMemoryJobDispatcher()
         telemetry_recorder = InMemoryTelemetryRecorder()
+        resolved_ocr_provider = ocr_provider or PaddleOcrProvider()
+        resolved_text_post_processor = text_post_processor or MockTextPostProcessor()
         use_case = VerifyDocumentUseCase(
             task_repository=repository,
             expected_field_provider=MockExpectedFieldProvider(),
             pipeline_registry=PipelineRegistry(
                 runners=[
-                    MockOcrOnlyRunner(),
+                    PaddleOcrOnlyRunner(ocr_provider=resolved_ocr_provider),
                     MockVlmOnlyRunner(),
-                    MockOcrThenLlmRunner(),
+                    PaddleOcrThenLlmRunner(
+                        ocr_provider=resolved_ocr_provider,
+                        text_post_processor=resolved_text_post_processor,
+                    ),
                 ]
             ),
             artifact_index_repository=artifact_index_repository,
             artifact_content_store=artifact_content_store,
+            job_dispatcher=job_dispatcher,
             telemetry_recorder=telemetry_recorder,
         )
+        job_dispatcher.bind_handler(use_case.run)
         return cls(use_case=use_case)
 
     async def submit_task(
@@ -61,9 +76,6 @@ class VerificationApplicationService:
 
     async def run_task(self, task_id: str) -> None:
         await self._use_case.run(task_id)
-
-    async def launch_task(self, task_id: str) -> None:
-        asyncio.create_task(self.run_task(task_id))
 
     async def get_task(self, task_id: str) -> VerificationTask | None:
         return await self._use_case.get_task(task_id)

@@ -1,9 +1,18 @@
-from backlabel_verify_service.domain.models import CanonicalExtractionItem, ExpectedField, PipelineProfile
-from backlabel_verify_service.domain.verification import compare_extractions
+import backlabel_verify_service.domain.models as domain_models
+import backlabel_verify_service.domain.verification as verification
+from backlabel_verify_service.domain.models import BoundingBox, CanonicalExtractionItem, ComparisonRule, ExpectedField, PipelineProfile
+from backlabel_verify_service.domain.verification import compare_extractions, normalize_text
 
 
 def test_compare_extractions_returns_pass_for_exact_match() -> None:
-    expected_fields = [ExpectedField(field_key="ingredients", expected_text="饮用水，白砂糖")]
+    expected_fields = [
+        ExpectedField(
+            field_key="ingredients",
+            expected_text="饮用水，白砂糖",
+            comparison_rule=ComparisonRule.EXACT_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
     extraction_items = [
         CanonicalExtractionItem(
             field_key="ingredients",
@@ -20,10 +29,47 @@ def test_compare_extractions_returns_pass_for_exact_match() -> None:
     assert report.summary.pass_count == 1
     assert report.items[0].status == "PASS"
     assert report.items[0].diffs == []
+    assert report.items[0].matched_rule == "exact_match"
+
+
+def test_normalize_text_handles_whitespace_and_full_width_punctuation() -> None:
+    assert normalize_text("  配料： 白砂糖　，食用盐  ") == "配料:白砂糖,食用盐"
+
+
+def test_compare_extractions_returns_pass_after_normalization() -> None:
+    expected_fields = [
+        ExpectedField(
+            field_key="ingredients",
+            expected_text="配料：白砂糖，食用盐",
+            comparison_rule=ComparisonRule.EXACT_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
+    extraction_items = [
+        CanonicalExtractionItem(
+            field_key="ingredients",
+            text=" 配料: 白砂糖, 食用盐 ",
+            confidence=0.99,
+            provider_name="mock-ocr",
+            pipeline_profile=PipelineProfile.OCR_ONLY,
+        )
+    ]
+
+    report = compare_extractions(expected_fields=expected_fields, extraction_items=extraction_items)
+
+    assert report.status == "PASS"
+    assert report.items[0].decision_reason == "normalized_text_matched"
 
 
 def test_compare_extractions_returns_fail_for_single_character_difference() -> None:
-    expected_fields = [ExpectedField(field_key="ingredients", expected_text="饮用水，白砂糖")]
+    expected_fields = [
+        ExpectedField(
+            field_key="ingredients",
+            expected_text="饮用水，白砂糖",
+            comparison_rule=ComparisonRule.EXACT_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
     extraction_items = [
         CanonicalExtractionItem(
             field_key="ingredients",
@@ -40,10 +86,18 @@ def test_compare_extractions_returns_fail_for_single_character_difference() -> N
     assert report.summary.fail_count == 1
     assert report.items[0].status == "FAIL"
     assert report.items[0].diffs == [{"type": "replace", "expected": "糖", "actual": "唐"}]
+    assert report.items[0].decision_reason == "text_mismatch_with_high_confidence"
 
 
 def test_compare_extractions_returns_review_for_low_confidence_mismatch() -> None:
-    expected_fields = [ExpectedField(field_key="ingredients", expected_text="饮用水，白砂糖")]
+    expected_fields = [
+        ExpectedField(
+            field_key="ingredients",
+            expected_text="饮用水，白砂糖",
+            comparison_rule=ComparisonRule.EXACT_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
     extraction_items = [
         CanonicalExtractionItem(
             field_key="ingredients",
@@ -60,3 +114,70 @@ def test_compare_extractions_returns_review_for_low_confidence_mismatch() -> Non
     assert report.summary.review_count == 1
     assert report.items[0].status == "REVIEW"
     assert report.items[0].diffs == [{"type": "replace", "expected": "糖", "actual": "唐"}]
+    assert report.items[0].decision_reason == "text_mismatch_but_low_confidence"
+
+
+def test_compare_extractions_returns_fail_for_missing_field() -> None:
+    expected_fields = [
+        ExpectedField(
+            field_key="ingredients",
+            expected_text="饮用水，白砂糖",
+            comparison_rule=ComparisonRule.EXACT_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
+
+    report = compare_extractions(expected_fields=expected_fields, extraction_items=[])
+
+    assert report.status == "FAIL"
+    assert report.items[0].status == "FAIL"
+    assert report.items[0].matched_rule == "missing_as_fail"
+    assert report.items[0].decision_reason == "expected_field_missing"
+
+
+def test_project_text_lines_selects_best_match_and_preserves_bbox() -> None:
+    recognized_text_line_cls = getattr(domain_models, "RecognizedTextLine", None)
+    project_fn = getattr(verification, "project_text_lines_to_extractions", None)
+
+    assert recognized_text_line_cls is not None
+    assert project_fn is not None
+
+    expected_fields = [
+        ExpectedField(
+            field_key="ingredients",
+            expected_text="饮用水，白砂糖",
+            comparison_rule=ComparisonRule.EXACT_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
+    recognized_lines = [
+        recognized_text_line_cls(
+            text="净含量 500ml",
+            confidence=0.97,
+            provider_name="paddleocr-ppocrv5-server",
+            bounding_box=BoundingBox(left=4, top=6, width=40, height=10),
+            polygon=((4, 6), (44, 6), (44, 16), (4, 16)),
+        ),
+        recognized_text_line_cls(
+            text="饮用水，白砂唐",
+            confidence=0.91,
+            provider_name="paddleocr-ppocrv5-server",
+            bounding_box=BoundingBox(left=12, top=30, width=88, height=18),
+            polygon=((12, 30), (100, 30), (100, 48), (12, 48)),
+        ),
+    ]
+
+    items = project_fn(
+        expected_fields=expected_fields,
+        recognized_lines=recognized_lines,
+        pipeline_profile=PipelineProfile.OCR_ONLY,
+        source_stage="extract",
+    )
+
+    assert len(items) == 1
+    assert items[0].field_key == "ingredients"
+    assert items[0].text == "饮用水，白砂唐"
+    assert items[0].ocr_raw_text == "饮用水，白砂唐"
+    assert items[0].provider_name == "paddleocr-ppocrv5-server"
+    assert items[0].confidence == 0.91
+    assert items[0].evidence_bbox == BoundingBox(left=12, top=30, width=88, height=18)
