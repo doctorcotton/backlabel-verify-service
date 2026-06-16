@@ -181,3 +181,82 @@ def test_project_text_lines_selects_best_match_and_preserves_bbox() -> None:
     assert items[0].provider_name == "paddleocr-ppocrv5-server"
     assert items[0].confidence == 0.91
     assert items[0].evidence_bbox == BoundingBox(left=12, top=30, width=88, height=18)
+
+
+def test_project_text_lines_can_merge_consecutive_lines_for_long_field() -> None:
+    recognized_text_line_cls = getattr(domain_models, "RecognizedTextLine", None)
+    project_fn = getattr(verification, "project_text_lines_to_extractions", None)
+
+    assert recognized_text_line_cls is not None
+    assert project_fn is not None
+
+    expected_fields = [
+        ExpectedField(
+            field_key="ingredients",
+            expected_text="配料：饮用水\n白砂糖",
+            comparison_rule=ComparisonRule.EXACT_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
+    recognized_lines = [
+        recognized_text_line_cls(
+            text="配料：饮用水",
+            confidence=0.96,
+            provider_name="paddleocr-ppocrv5-server",
+            bounding_box=BoundingBox(left=10, top=20, width=60, height=12),
+            polygon=((10, 20), (70, 20), (70, 32), (10, 32)),
+        ),
+        recognized_text_line_cls(
+            text="白砂糖",
+            confidence=0.97,
+            provider_name="paddleocr-ppocrv5-server",
+            bounding_box=BoundingBox(left=10, top=35, width=36, height=12),
+            polygon=((10, 35), (46, 35), (46, 47), (10, 47)),
+        ),
+    ]
+
+    items = project_fn(
+        expected_fields=expected_fields,
+        recognized_lines=recognized_lines,
+        pipeline_profile=PipelineProfile.OCR_ONLY,
+        source_stage="extract",
+    )
+
+    assert len(items) == 1
+    assert items[0].text == "配料：饮用水\n白砂糖"
+    assert items[0].evidence_bbox == BoundingBox(left=10, top=20, width=60, height=27)
+
+
+def test_project_text_lines_does_not_match_barcode_field_to_non_digit_text() -> None:
+    recognized_text_line_cls = getattr(domain_models, "RecognizedTextLine", None)
+    project_fn = getattr(verification, "project_text_lines_to_extractions", None)
+
+    assert recognized_text_line_cls is not None
+    assert project_fn is not None
+
+    expected_fields = [
+        ExpectedField(
+            field_key="barcode_digits",
+            expected_text="6937003766315",
+            comparison_rule=ComparisonRule.EXACT_MATCH,
+            review_confidence_threshold=0.99,
+        )
+    ]
+    recognized_lines = [
+        recognized_text_line_cls(
+            text="饮用水，白砂唐",
+            confidence=0.93,
+            provider_name="paddleocr-ppocrv5-server",
+            bounding_box=BoundingBox(left=12, top=30, width=88, height=18),
+            polygon=((12, 30), (100, 30), (100, 48), (12, 48)),
+        ),
+    ]
+
+    items = project_fn(
+        expected_fields=expected_fields,
+        recognized_lines=recognized_lines,
+        pipeline_profile=PipelineProfile.OCR_ONLY,
+        source_stage="extract",
+    )
+
+    assert items == []

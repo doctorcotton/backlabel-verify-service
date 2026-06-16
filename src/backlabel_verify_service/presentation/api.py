@@ -36,6 +36,7 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         task = await service.submit_task(
             filename=file.filename or "uploaded-file",
             file_bytes=await file.read(),
+            content_type=file.content_type,
             document_id=documentId,
             pipeline_profile=pipelineProfile,
             template_id=templateId,
@@ -86,6 +87,7 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         tasks = await service.run_benchmark(
             filename=file.filename or "uploaded-file",
             file_bytes=await file.read(),
+            content_type=file.content_type,
             document_id=documentId,
             pipeline_profiles=pipelineProfiles,
             debug=debug,

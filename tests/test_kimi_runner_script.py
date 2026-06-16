@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+
+SCRIPT_PATH = Path("scripts/run_kimi_real_svg_test.sh")
+
+
+def test_kimi_runner_script_maps_kimi_env_to_openai_env() -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT_PATH),
+            "python3",
+            "-c",
+            (
+                "import os; "
+                "print(os.environ['OPENAI_API_KEY']); "
+                "print(os.environ['OPENAI_BASE_URL']); "
+                "print(os.environ['OPENAI_MODEL']); "
+                "print(os.environ['OPENAI_API_MODE']); "
+                "print(os.environ['OPENAI_TIMEOUT_SECONDS']); "
+                "print(os.environ['RUN_REAL_FILE']); "
+                "print(os.environ['PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK'])"
+            ),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parent.parent,
+        env={
+            **os.environ,
+            "KIMI_API_KEY": "kimi-key-for-test",
+            "KIMI_BASE_URL": "https://kimi.example.test/v1",
+            "KIMI_MODEL": "kimi-test-model",
+            "KIMI_TIMEOUT_SECONDS": "150",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "kimi-key-for-test",
+        "https://kimi.example.test/v1",
+        "kimi-test-model",
+        "chat_completions",
+        "150",
+        "1",
+        "True",
+    ]
+
+
+def test_kimi_runner_script_uses_kimi_defaults_when_optional_env_missing() -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT_PATH),
+            "python3",
+            "-c",
+            (
+                "import os; "
+                "print(os.environ['OPENAI_BASE_URL']); "
+                "print(os.environ['OPENAI_MODEL']); "
+                "print(os.environ['OPENAI_TIMEOUT_SECONDS']); "
+                "print(os.environ['UV_CACHE_DIR'])"
+            ),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parent.parent,
+        env={
+            **os.environ,
+            "KIMI_API_KEY": "kimi-key-for-test",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "https://api.moonshot.cn/v1",
+        "kimi-k2.6",
+        "120",
+        "/tmp/uv-cache",
+    ]

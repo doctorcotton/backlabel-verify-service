@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass
 from difflib import SequenceMatcher
+from statistics import mean
 
 from backlabel_verify_service.domain.models import (
     BoundingBox,
@@ -16,6 +18,14 @@ from backlabel_verify_service.domain.models import (
     VerificationStatus,
     VerificationSummary,
 )
+
+
+@dataclass(slots=True)
+class _TextCandidate:
+    text: str
+    confidence: float
+    provider_name: str
+    bounding_box: BoundingBox
 
 
 def normalize_text(value: str) -> str:
@@ -52,30 +62,31 @@ def project_text_lines_to_extractions(
         recognized_lines,
         key=lambda line: (line.bounding_box.top, line.bounding_box.left),
     )
+    candidates = _build_text_candidates(ordered_lines)
     extraction_items: list[CanonicalExtractionItem] = []
 
     for expected_field in expected_fields:
-        best_line = _select_best_matching_line(
+        best_candidate = _select_best_matching_candidate(
             expected_text=expected_field.expected_text,
-            recognized_lines=ordered_lines,
+            candidates=candidates,
         )
-        if best_line is None:
+        if best_candidate is None:
             continue
         extraction_items.append(
             CanonicalExtractionItem(
                 field_key=expected_field.field_key,
-                text=best_line.text,
-                confidence=best_line.confidence,
-                provider_name=best_line.provider_name,
+                text=best_candidate.text,
+                confidence=best_candidate.confidence,
+                provider_name=best_candidate.provider_name,
                 pipeline_profile=pipeline_profile,
                 evidence_bbox=BoundingBox(
-                    left=best_line.bounding_box.left,
-                    top=best_line.bounding_box.top,
-                    width=best_line.bounding_box.width,
-                    height=best_line.bounding_box.height,
+                    left=best_candidate.bounding_box.left,
+                    top=best_candidate.bounding_box.top,
+                    width=best_candidate.bounding_box.width,
+                    height=best_candidate.bounding_box.height,
                 ),
                 source_stage=source_stage,
-                ocr_raw_text=best_line.text,
+                ocr_raw_text=best_candidate.text,
             )
         )
     return extraction_items
@@ -178,21 +189,165 @@ def _resolve_status(
     return VerificationStatus.FAIL, "text_mismatch_with_high_confidence"
 
 
-def _select_best_matching_line(
+def _select_best_matching_candidate(
     *,
     expected_text: str,
-    recognized_lines: list[RecognizedTextLine],
-) -> RecognizedTextLine | None:
+    candidates: list[_TextCandidate],
+) -> _TextCandidate | None:
+    if _looks_like_barcode_field(expected_text):
+        ranked_barcode_candidates = [
+            (
+                SequenceMatcher(a=_digits_only(expected_text), b=_digits_only(candidate.text)).ratio(),
+                candidate.confidence,
+                candidate,
+            )
+            for candidate in candidates
+            if _looks_like_barcode_candidate(candidate.text)
+        ]
+        if not ranked_barcode_candidates:
+            return None
+        return max(ranked_barcode_candidates, key=lambda item: (item[0], item[1]))[2]
+
     normalized_expected_text = normalize_text(expected_text)
-    ranked_lines = [
+    ranked_candidates = [
         (
-            SequenceMatcher(a=normalized_expected_text, b=normalize_text(line.text)).ratio(),
-            line.confidence,
-            line,
+            SequenceMatcher(a=normalized_expected_text, b=normalize_text(candidate.text)).ratio(),
+            candidate.confidence,
+            candidate,
         )
-        for line in recognized_lines
-        if line.text.strip()
+        for candidate in candidates
+        if candidate.text.strip()
     ]
-    if not ranked_lines:
+    if not ranked_candidates:
         return None
-    return max(ranked_lines, key=lambda item: (item[0], item[1]))[2]
+    return max(ranked_candidates, key=lambda item: (item[0], item[1]))[2]
+
+
+def _looks_like_barcode_field(expected_text: str) -> bool:
+    digits = _digits_only(expected_text)
+    compact = re.sub(r"\s+", "", normalize_text(expected_text))
+    return len(digits) >= 8 and digits == compact
+
+
+def _looks_like_barcode_candidate(candidate_text: str) -> bool:
+    compact = re.sub(r"[\s-]+", "", normalize_text(candidate_text))
+    return len(compact) >= 8 and compact.isdigit()
+
+
+def _digits_only(value: str) -> str:
+    return "".join(char for char in value if char.isdigit())
+
+
+def _build_text_candidates(recognized_lines: list[RecognizedTextLine]) -> list[_TextCandidate]:
+    # 单行 OCR 对长文案和多行字段不稳定，这里额外合成连续文本块候选。
+    candidates: dict[str, _TextCandidate] = {}
+    for line in recognized_lines:
+        _store_candidate(
+            candidates,
+            _TextCandidate(
+                text=line.text,
+                confidence=line.confidence,
+                provider_name=line.provider_name,
+                bounding_box=line.bounding_box,
+            ),
+        )
+
+    max_window_size = min(24, len(recognized_lines))
+    _extend_with_consecutive_windows(
+        candidates=candidates,
+        ordered_lines=recognized_lines,
+        max_window_size=max_window_size,
+    )
+    for clustered_lines in _cluster_lines_by_x_axis(recognized_lines):
+        _extend_with_consecutive_windows(
+            candidates=candidates,
+            ordered_lines=clustered_lines,
+            max_window_size=min(max_window_size, len(clustered_lines)),
+        )
+    return list(candidates.values())
+
+
+def _extend_with_consecutive_windows(
+    *,
+    candidates: dict[str, _TextCandidate],
+    ordered_lines: list[RecognizedTextLine],
+    max_window_size: int,
+) -> None:
+    for start_index in range(len(ordered_lines)):
+        current_block: list[RecognizedTextLine] = []
+        previous_line: RecognizedTextLine | None = None
+        for current_line in ordered_lines[start_index : start_index + max_window_size]:
+            if previous_line is not None:
+                gap = current_line.bounding_box.top - (
+                    previous_line.bounding_box.top + previous_line.bounding_box.height
+                )
+                if gap > max(previous_line.bounding_box.height, current_line.bounding_box.height) * 2.2:
+                    break
+            current_block.append(current_line)
+            previous_line = current_line
+            if len(current_block) < 2:
+                continue
+            _store_candidate(
+                candidates,
+                _TextCandidate(
+                    text="\n".join(line.text for line in current_block),
+                    confidence=mean(line.confidence for line in current_block),
+                    provider_name=current_block[0].provider_name,
+                    bounding_box=_merge_bounding_boxes(
+                        [line.bounding_box for line in current_block]
+                    ),
+                ),
+            )
+
+
+def _cluster_lines_by_x_axis(
+    recognized_lines: list[RecognizedTextLine],
+) -> list[list[RecognizedTextLine]]:
+    clusters: list[dict[str, object]] = []
+    for line in sorted(
+        recognized_lines,
+        key=lambda item: (
+            item.bounding_box.left + item.bounding_box.width / 2,
+            item.bounding_box.top,
+        ),
+    ):
+        center_x = line.bounding_box.left + line.bounding_box.width / 2
+        attached_cluster: dict[str, object] | None = None
+        for cluster in clusters:
+            if abs(center_x - float(cluster["center_x"])) <= 120:
+                attached_cluster = cluster
+                break
+        if attached_cluster is None:
+            attached_cluster = {"center_x": center_x, "lines": []}
+            clusters.append(attached_cluster)
+        attached_cluster["lines"].append(line)
+        attached_cluster["center_x"] = mean(
+            item.bounding_box.left + item.bounding_box.width / 2
+            for item in attached_cluster["lines"]
+        )
+    return [
+        sorted(cluster["lines"], key=lambda item: item.bounding_box.top)
+        for cluster in clusters
+    ]
+
+
+def _merge_bounding_boxes(boxes: list[BoundingBox]) -> BoundingBox:
+    left = min(box.left for box in boxes)
+    top = min(box.top for box in boxes)
+    right = max(box.left + box.width for box in boxes)
+    bottom = max(box.top + box.height for box in boxes)
+    return BoundingBox(
+        left=left,
+        top=top,
+        width=right - left,
+        height=bottom - top,
+    )
+
+
+def _store_candidate(
+    candidates: dict[str, _TextCandidate],
+    candidate: _TextCandidate,
+) -> None:
+    existing_candidate = candidates.get(candidate.text)
+    if existing_candidate is None or candidate.confidence > existing_candidate.confidence:
+        candidates[candidate.text] = candidate

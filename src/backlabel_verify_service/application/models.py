@@ -7,6 +7,7 @@ from enum import StrEnum
 from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
+    BoundingBox,
     PipelineProfile,
     VerificationError,
     VerificationReport,
@@ -28,6 +29,7 @@ class VerificationTask:
     document_id: str
     pipeline_profile: PipelineProfile
     filename: str
+    content_type: str | None
     template_id: str | None
     debug: bool
     status: TaskStatus
@@ -38,3 +40,128 @@ class VerificationTask:
     error: VerificationError | None = None
     source_file_ref: ArtifactStoragePointer | None = None
     artifacts: list[ArtifactReference] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class PreparedSourceDocument:
+    filename: str
+    content_type: str
+    file_bytes: bytes
+    preprocessed: bool = False
+    preprocessor_name: str | None = None
+
+
+class BlockSource(StrEnum):
+    MINERU = "mineru"
+
+
+class BlockCoordinateSpace(StrEnum):
+    PIXEL = "pixel"
+    NORMALIZED = "normalized"
+
+
+class BlockPlanAction(StrEnum):
+    USE_BLOCK_TEXT = "use_block_text"
+    FALLBACK_OCR = "fallback_ocr"
+
+
+@dataclass(slots=True)
+class BlockConfidence:
+    text: float | None = None
+    layout: float | None = None
+
+
+@dataclass(slots=True)
+class BlockTextSpan:
+    text: str
+    bounding_box: BoundingBox | None = None
+
+
+@dataclass(slots=True)
+class BlockOcrHint:
+    # 数据层块级 OCR 可消费的统一先验，不泄漏上游 parser 的原始协议字段。
+    block_id: str
+    block_type: str
+    fallback_reason: str
+    page_number: int
+    reading_order: int
+    bounding_box: BoundingBox
+    mineru_text: str | None = None
+    mineru_confidence: float | None = None
+    spans: list[BlockTextSpan] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class BlockImageRef:
+    page_number: int
+    image_bytes: bytes
+    mime_type: str
+    width: int
+    height: int
+
+
+@dataclass(slots=True)
+class DocumentBlock:
+    block_id: str
+    page_number: int
+    bounding_box: BoundingBox
+    block_type: str
+    text: str
+    reading_order: int
+    source: BlockSource
+    coordinate_space: BlockCoordinateSpace
+    confidence: BlockConfidence | None = None
+    spans: list[BlockTextSpan] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ParsedPage:
+    page_number: int
+    width: int
+    height: int
+    image_ref: BlockImageRef
+
+
+@dataclass(slots=True)
+class ParsedDocument:
+    filename: str
+    content_type: str
+    parser_name: str
+    pages: list[ParsedPage]
+    blocks: list[DocumentBlock]
+    raw_summary: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class PlannedDocumentBlock:
+    block: DocumentBlock
+    action: BlockPlanAction
+    reason: str
+
+
+@dataclass(slots=True)
+class CroppedBlockImage:
+    block_id: str
+    page_number: int
+    image_bytes: bytes
+    mime_type: str
+    offset_x: float
+    offset_y: float
+    scale: float
+    original_width: float
+    original_height: float
+
+
+@dataclass(slots=True)
+class VisionModelRequest:
+    system_prompt: str
+    user_prompt: str
+    image_bytes: bytes
+    image_mime_type: str
+    json_schema_name: str
+    json_schema: dict[str, object]
+
+
+@dataclass(slots=True)
+class VisionModelResponse:
+    output_text: str

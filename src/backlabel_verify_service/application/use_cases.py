@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from time import perf_counter
 from uuid import uuid4
 
+from backlabel_verify_service.application.models import ParsedDocument
 from backlabel_verify_service.application.models import TaskStatus, VerificationTask
 from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineNotSupportedError, PipelineRegistry
 from backlabel_verify_service.application.ports import (
@@ -11,6 +13,10 @@ from backlabel_verify_service.application.ports import (
     ArtifactIndexRepository,
     ExpectedFieldProvider,
     JobDispatcher,
+    StructuredDocumentParseError,
+    StructuredDocumentParser,
+    SourceDocumentPreprocessError,
+    SourceDocumentPreprocessor,
     TaskRepository,
     TelemetryRecorder,
 )
@@ -41,6 +47,8 @@ class VerifyDocumentUseCase:
         *,
         task_repository: TaskRepository,
         expected_field_provider: ExpectedFieldProvider,
+        source_document_preprocessor: SourceDocumentPreprocessor,
+        structured_document_parser: StructuredDocumentParser | None = None,
         pipeline_registry: PipelineRegistry,
         artifact_index_repository: ArtifactIndexRepository,
         artifact_content_store: ArtifactContentStore,
@@ -49,6 +57,8 @@ class VerifyDocumentUseCase:
     ) -> None:
         self._task_repository = task_repository
         self._expected_field_provider = expected_field_provider
+        self._source_document_preprocessor = source_document_preprocessor
+        self._structured_document_parser = structured_document_parser
         self._pipeline_registry = pipeline_registry
         self._artifact_index_repository = artifact_index_repository
         self._artifact_content_store = artifact_content_store
@@ -60,6 +70,7 @@ class VerifyDocumentUseCase:
         *,
         filename: str,
         file_bytes: bytes,
+        content_type: str | None,
         document_id: str,
         pipeline_profile: PipelineProfile,
         template_id: str | None,
@@ -71,6 +82,7 @@ class VerifyDocumentUseCase:
             document_id=document_id,
             pipeline_profile=pipeline_profile,
             filename=filename,
+            content_type=content_type,
             template_id=template_id,
             debug=debug,
             status=TaskStatus.PENDING,
@@ -93,6 +105,7 @@ class VerifyDocumentUseCase:
         *,
         filename: str,
         file_bytes: bytes,
+        content_type: str | None,
         document_id: str,
         pipeline_profile: PipelineProfile,
         template_id: str | None,
@@ -104,6 +117,7 @@ class VerifyDocumentUseCase:
             document_id=document_id,
             pipeline_profile=pipeline_profile,
             filename=filename,
+            content_type=content_type,
             template_id=template_id,
             debug=debug,
             status=TaskStatus.PENDING,
@@ -155,6 +169,8 @@ class VerifyDocumentUseCase:
 
         try:
             source_file_bytes = await self._load_source_file(task)
+            parsed_document = await self._parse_structured_document(task=task, source_file_bytes=source_file_bytes)
+            prepared_source = await self._prepare_source_document(task=task, source_file_bytes=source_file_bytes)
             expected_fields = await self._fetch_expected_fields(task)
             runner = self._pipeline_registry.get_runner(task.pipeline_profile)
             try:
@@ -162,13 +178,17 @@ class VerifyDocumentUseCase:
                     PipelineContext(
                         task_id=task.task_id,
                         trace_id=task.trace_id,
-                        filename=task.filename,
-                        file_bytes=source_file_bytes,
+                        filename=prepared_source.filename,
+                        file_bytes=prepared_source.file_bytes,
                         document_id=task.document_id,
                         template_id=task.template_id,
                         debug=task.debug,
                         pipeline_profile=task.pipeline_profile,
                         expected_fields=expected_fields,
+                        source_filename=task.filename,
+                        source_file_bytes=source_file_bytes,
+                        source_content_type=task.content_type,
+                        parsed_document=parsed_document,
                     )
                 )
             except TimeoutError:
@@ -227,6 +247,7 @@ class VerifyDocumentUseCase:
         *,
         filename: str,
         file_bytes: bytes,
+        content_type: str | None,
         document_id: str,
         pipeline_profiles: list[PipelineProfile],
         debug: bool,
@@ -236,6 +257,7 @@ class VerifyDocumentUseCase:
             task = await self.submit_without_dispatch(
                 filename=filename,
                 file_bytes=file_bytes,
+                content_type=content_type,
                 document_id=document_id,
                 pipeline_profile=pipeline_profile,
                 template_id=None,
@@ -264,17 +286,18 @@ class VerifyDocumentUseCase:
 
     async def _save_source_file(self, *, task: VerificationTask, file_bytes: bytes) -> ArtifactStoragePointer:
         artifact_id = f"artifact_{uuid4().hex}"
+        resolved_content_type = self._resolve_content_type(task.content_type)
         storage_pointer = await self._artifact_content_store.put_bytes(
             task_id=task.task_id,
             artifact_id=artifact_id,
             content=file_bytes,
-            content_type="application/octet-stream",
+            content_type=resolved_content_type,
         )
         artifact = ArtifactReference(
             artifact_id=artifact_id,
             stage_name="source_file",
             provider_name="upload",
-            content_type="application/octet-stream",
+            content_type=resolved_content_type,
             storage_uri=storage_pointer.storage_uri,
             summary={
                 "filename": task.filename,
@@ -288,7 +311,7 @@ class VerifyDocumentUseCase:
             pipeline_profile=task.pipeline_profile.value,
             provider_name="upload",
             stage_name="source_file",
-            content_type="application/octet-stream",
+            content_type=resolved_content_type,
             content_length=storage_pointer.content_length,
         )
         return storage_pointer
@@ -300,6 +323,88 @@ class VerifyDocumentUseCase:
         if content is None:
             raise SourceFileMissingError(task.task_id)
         return content
+
+    async def _prepare_source_document(self, *, task: VerificationTask, source_file_bytes: bytes):
+        try:
+            prepared_source = await self._source_document_preprocessor.preprocess(
+                filename=task.filename,
+                content_type=task.content_type,
+                file_bytes=source_file_bytes,
+            )
+        except SourceDocumentPreprocessError:
+            raise
+        except Exception as error:
+            raise SourceDocumentPreprocessError(str(error)) from error
+
+        if prepared_source.preprocessed:
+            await self._save_artifact(
+                task=task,
+                stage_name="svg_to_png",
+                provider_name=prepared_source.preprocessor_name or "source-document-preprocessor",
+                content_type=prepared_source.content_type,
+                content=prepared_source.file_bytes,
+                summary={
+                    "sourceFilename": task.filename,
+                    "targetFilename": prepared_source.filename,
+                    "sourceContentType": self._resolve_content_type(task.content_type),
+                    "targetContentType": prepared_source.content_type,
+                },
+            )
+            self.telemetry_recorder.record_event(
+                "source_document_preprocessed",
+                task_id=task.task_id,
+                trace_id=task.trace_id,
+                pipeline_profile=task.pipeline_profile.value,
+                source_filename=task.filename,
+                target_filename=prepared_source.filename,
+                source_content_type=self._resolve_content_type(task.content_type),
+                target_content_type=prepared_source.content_type,
+            )
+        return prepared_source
+
+    async def _parse_structured_document(
+        self,
+        *,
+        task: VerificationTask,
+        source_file_bytes: bytes,
+    ) -> ParsedDocument | None:
+        if self._structured_document_parser is None:
+            return None
+        if not self._is_pdf(task.filename, task.content_type):
+            return None
+        try:
+            parsed_document = await self._structured_document_parser.parse(
+                filename=task.filename,
+                content_type=task.content_type,
+                file_bytes=source_file_bytes,
+            )
+        except StructuredDocumentParseError:
+            raise
+        except Exception as error:
+            raise StructuredDocumentParseError(str(error)) from error
+
+        await self._save_artifact(
+            task=task,
+            stage_name="document_parse",
+            provider_name=parsed_document.parser_name,
+            content_type="application/json",
+            content=json.dumps(self._serialize_parsed_document(parsed_document), ensure_ascii=False),
+            summary={
+                "pageCount": len(parsed_document.pages),
+                "blockCount": len(parsed_document.blocks),
+                **parsed_document.raw_summary,
+            },
+        )
+        self.telemetry_recorder.record_event(
+            "structured_document_parsed",
+            task_id=task.task_id,
+            trace_id=task.trace_id,
+            pipeline_profile=task.pipeline_profile.value,
+            parser_name=parsed_document.parser_name,
+            page_count=len(parsed_document.pages),
+            block_count=len(parsed_document.blocks),
+        )
+        return parsed_document
 
     async def _fetch_expected_fields(self, task: VerificationTask) -> list[object]:
         try:
@@ -359,28 +464,30 @@ class VerifyDocumentUseCase:
         stage_name: str,
         provider_name: str,
         content_type: str,
-        content: str,
+        content: str | bytes,
         summary: dict[str, object] | None = None,
     ) -> None:
         artifact_id = f"artifact_{uuid4().hex}"
-        content_bytes = content.encode("utf-8")
+        content_bytes = content.encode("utf-8") if isinstance(content, str) else content
         storage_pointer = await self._artifact_content_store.put_bytes(
             task_id=task.task_id,
             artifact_id=artifact_id,
             content=content_bytes,
             content_type=content_type,
         )
+        artifact_summary: dict[str, object] = {
+            "contentLength": storage_pointer.content_length,
+            **(summary or {}),
+        }
+        if isinstance(content, str):
+            artifact_summary["preview"] = content[:120]
         artifact = ArtifactReference(
             artifact_id=artifact_id,
             stage_name=stage_name,
             provider_name=provider_name,
             content_type=content_type,
             storage_uri=storage_pointer.storage_uri,
-            summary={
-                "contentLength": storage_pointer.content_length,
-                "preview": content[:120],
-                **(summary or {}),
-            },
+            summary=artifact_summary,
         )
         await self._artifact_index_repository.save_reference(task.task_id, artifact)
         self.telemetry_recorder.record_artifact_stored(
@@ -396,6 +503,10 @@ class VerifyDocumentUseCase:
     def _build_error(self, error: Exception) -> VerificationError:
         if isinstance(error, SourceFileMissingError):
             return VerificationError(code="SOURCE_FILE_MISSING", message=str(error), retryable=False)
+        if isinstance(error, SourceDocumentPreprocessError):
+            return VerificationError(code="SOURCE_FILE_PREPROCESS_FAILED", message=str(error), retryable=False)
+        if isinstance(error, StructuredDocumentParseError):
+            return VerificationError(code="STRUCTURED_DOCUMENT_PARSE_FAILED", message=str(error), retryable=False)
         if isinstance(error, PipelineNotSupportedError):
             return VerificationError(code="PIPELINE_NOT_SUPPORTED", message=str(error), retryable=False)
         if isinstance(error, ExpectedFieldsNotFoundError):
@@ -422,3 +533,50 @@ class VerifyDocumentUseCase:
             status=status,
             total_duration_ms=total_duration_ms,
         )
+
+    def _resolve_content_type(self, content_type: str | None) -> str:
+        normalized_content_type = (content_type or "").split(";", 1)[0].strip().lower()
+        return normalized_content_type or "application/octet-stream"
+
+    def _is_pdf(self, filename: str, content_type: str | None) -> bool:
+        normalized_content_type = self._resolve_content_type(content_type)
+        return normalized_content_type == "application/pdf" or filename.lower().endswith(".pdf")
+
+    def _serialize_parsed_document(self, parsed_document: ParsedDocument) -> dict[str, object]:
+        return {
+            "filename": parsed_document.filename,
+            "contentType": parsed_document.content_type,
+            "parserName": parsed_document.parser_name,
+            "pageCount": len(parsed_document.pages),
+            "blockCount": len(parsed_document.blocks),
+            "pages": [
+                {
+                    "pageNumber": page.page_number,
+                    "width": page.width,
+                    "height": page.height,
+                    "mimeType": page.image_ref.mime_type,
+                }
+                for page in parsed_document.pages
+            ],
+            "blocks": [
+                {
+                    "blockId": block.block_id,
+                    "pageNumber": block.page_number,
+                    "blockType": block.block_type,
+                    "text": block.text,
+                    "readingOrder": block.reading_order,
+                    "coordinateSpace": block.coordinate_space.value,
+                    "bbox": {
+                        "left": block.bounding_box.left,
+                        "top": block.bounding_box.top,
+                        "width": block.bounding_box.width,
+                        "height": block.bounding_box.height,
+                    },
+                    "confidence": {
+                        "text": block.confidence.text if block.confidence is not None else None,
+                        "layout": block.confidence.layout if block.confidence is not None else None,
+                    },
+                }
+                for block in parsed_document.blocks
+            ],
+        }

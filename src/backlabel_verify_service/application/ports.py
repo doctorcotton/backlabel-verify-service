@@ -3,14 +3,26 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
-from backlabel_verify_service.application.models import TaskStatus, VerificationTask
+from backlabel_verify_service.application.models import (
+    BlockImageRef,
+    CroppedBlockImage,
+    DocumentBlock,
+    ParsedDocument,
+    PreparedSourceDocument,
+    TaskStatus,
+    VerificationTask,
+    VisionModelRequest,
+    VisionModelResponse,
+)
 from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineRunResult
 from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
+    BoundingBox,
     ExpectedField,
     OcrProviderResult,
     PipelineProfile,
+    RecognizedTextLine,
     TextPostProcessResult,
 )
 
@@ -30,6 +42,38 @@ class TaskRepository(Protocol):
 
 class ExpectedFieldProvider(Protocol):
     async def fetch(self, document_id: str, template_id: str | None) -> list[ExpectedField]: ...
+
+
+class SourceDocumentPreprocessError(RuntimeError):
+    pass
+
+
+class StructuredDocumentParseError(RuntimeError):
+    pass
+
+
+class BlockCropError(RuntimeError):
+    pass
+
+
+class SourceDocumentPreprocessor(Protocol):
+    async def preprocess(
+        self,
+        *,
+        filename: str,
+        content_type: str | None,
+        file_bytes: bytes,
+    ) -> PreparedSourceDocument: ...
+
+
+class StructuredDocumentParser(Protocol):
+    async def parse(
+        self,
+        *,
+        filename: str,
+        content_type: str | None,
+        file_bytes: bytes,
+    ) -> ParsedDocument: ...
 
 
 class ArtifactIndexRepository(Protocol):
@@ -54,6 +98,17 @@ class OcrProvider(Protocol):
     async def recognize(self, context: PipelineContext) -> OcrProviderResult: ...
 
 
+class BlockCropper(Protocol):
+    provider_name: str
+
+    async def crop(
+        self,
+        *,
+        page_image: BlockImageRef,
+        block: DocumentBlock,
+    ) -> CroppedBlockImage: ...
+
+
 class TextPostProcessor(Protocol):
     provider_name: str
 
@@ -62,8 +117,17 @@ class TextPostProcessor(Protocol):
         *,
         field_key: str,
         ocr_text: str,
+        ocr_confidence: float,
+        evidence_bbox: BoundingBox | None,
         context: PipelineContext,
+        recognized_lines: list[RecognizedTextLine],
     ) -> TextPostProcessResult: ...
+
+
+class VisionModelClient(Protocol):
+    provider_name: str
+
+    async def generate_json(self, request: VisionModelRequest) -> VisionModelResponse: ...
 
 
 class PipelineRunner(Protocol):

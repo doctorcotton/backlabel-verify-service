@@ -11,8 +11,10 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
   "fastapi>=0.116.0,<1.0.0",
   "httpx>=0.28.0,<1.0.0",
+  "pypdfium2>=5.9.0,<6.0.0",
   "pydantic>=2.11.0,<3.0.0",
   "python-multipart>=0.0.20,<1.0.0",
+  "resvg_py>=0.3.2,<1.0.0",
   "uvicorn>=0.35.0,<1.0.0",
 ]
 
@@ -30,6 +32,11 @@ paddle = [
 pythonpath = ["src"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+  "real_file: 真实样本专项测试，只在手动显式触发时运行",
+  "mineru_api: MinerU 官方 API 专项测试，仅本地手动调试使用",
+  "openai_vision: 真实样本 OpenAI 视觉专项测试，仅本地手动调试使用",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/backlabel_verify_service"]

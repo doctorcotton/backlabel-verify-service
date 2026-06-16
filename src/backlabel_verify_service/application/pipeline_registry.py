@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from backlabel_verify_service.application.models import BlockOcrHint, ParsedDocument, PlannedDocumentBlock
 from backlabel_verify_service.domain.models import CanonicalExtractionItem, ExpectedField, PipelineProfile
 
 
@@ -17,6 +18,13 @@ class PipelineContext:
     debug: bool
     pipeline_profile: PipelineProfile
     expected_fields: list[ExpectedField]
+    # 原始源文件信息单独保留，便于 SVG 这类结构化文档走更稳定的提取分支。
+    source_filename: str | None = None
+    source_file_bytes: bytes | None = None
+    source_content_type: str | None = None
+    parsed_document: ParsedDocument | None = None
+    planned_blocks: list[PlannedDocumentBlock] | None = None
+    block_ocr_hint: BlockOcrHint | None = None
 
 
 @dataclass(slots=True)
@@ -24,7 +32,7 @@ class StageArtifact:
     stage_name: str
     provider_name: str
     content_type: str
-    content: str
+    content: str | bytes
     always_include: bool = False
     summary: dict[str, object] = field(default_factory=dict)
 

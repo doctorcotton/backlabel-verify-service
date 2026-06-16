@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backlabel_verify_service.application.ports import BlockCropper, OcrProvider, StructuredDocumentParser, TextPostProcessor
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
 from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.domain.models import BoundingBox, OcrProviderResult, RecognizedTextLine, TextPostProcessResult
@@ -37,8 +38,12 @@ class StubTextPostProcessor:
         *,
         field_key: str,
         ocr_text: str,
+        ocr_confidence: float,
+        evidence_bbox: BoundingBox | None,
         context: PipelineContext,
+        recognized_lines: list[RecognizedTextLine],
     ) -> TextPostProcessResult:
+        del field_key, ocr_confidence, evidence_bbox, context, recognized_lines
         return TextPostProcessResult(
             text=ocr_text.replace("唐", "糖"),
             confidence=0.98,
@@ -46,8 +51,18 @@ class StubTextPostProcessor:
         )
 
 
-def build_test_service() -> VerificationApplicationService:
+def build_test_service(
+    *,
+    ocr_provider: OcrProvider | None = None,
+    block_ocr_provider: OcrProvider | None = None,
+    structured_document_parser: StructuredDocumentParser | None = None,
+    block_cropper: BlockCropper | None = None,
+    text_post_processor: TextPostProcessor | None = None,
+) -> VerificationApplicationService:
     return VerificationApplicationService.build_default(
-        ocr_provider=StubPaddleOcrProvider(),
-        text_post_processor=StubTextPostProcessor(),
+        ocr_provider=ocr_provider or StubPaddleOcrProvider(),
+        block_ocr_provider=block_ocr_provider,
+        structured_document_parser=structured_document_parser,
+        block_cropper=block_cropper,
+        text_post_processor=text_post_processor or StubTextPostProcessor(),
     )
