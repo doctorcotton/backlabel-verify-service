@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 from httpx import ASGITransport, AsyncClient
 
@@ -323,3 +324,76 @@ async def test_verify_endpoint_returns_clear_error_when_mineru_api_key_missing(m
         assert payload["status"] == "FAILED"
         assert payload["error"]["code"] == "STRUCTURED_DOCUMENT_PARSE_FAILED"
         assert "MINERU_API_KEY" in payload["error"]["message"]
+
+
+async def test_transcriptions_endpoint_returns_task_with_transcription_payload() -> None:
+    transport = ASGITransport(app=create_app(service=build_test_service()))
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/v1/transcriptions",
+            data={
+                "documentId": "doc-pass",
+                "debug": "true",
+            },
+            files={"file": ("label.png", b"fake-image", "image/png")},
+        )
+
+        assert response.status_code == 202
+        task_id = response.json()["taskId"]
+
+        task_response = None
+        for _ in range(20):
+            task_response = await client.get(f"/api/v1/tasks/{task_id}")
+            if task_response.json()["status"] == "SUCCEEDED":
+                break
+            await asyncio.sleep(0.01)
+
+        assert task_response is not None
+        payload = task_response.json()
+        assert payload["taskKind"] == "TRANSCRIPTION"
+        assert payload["transcription"]["fullText"] == "饮用水，白砂唐"
+        assert payload["transcription"]["blocks"][0]["text"] == "饮用水，白砂唐"
+        assert payload["verification"] is None
+
+
+async def test_verifications_endpoint_accepts_inline_expected_fields_json() -> None:
+    transport = ASGITransport(app=create_app(service=build_test_service()))
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/v1/verifications",
+            data={
+                "documentId": "doc-pass",
+                "debug": "true",
+                "expectedFields": json.dumps(
+                    [
+                        {
+                            "fieldKey": "ingredients",
+                            "expectedText": "饮用水，白砂糖",
+                            "comparisonRule": "exact_match",
+                            "required": True,
+                            "reviewConfidenceThreshold": 0.6,
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+            },
+            files={"file": ("label.png", b"fake-image", "image/png")},
+        )
+
+        assert response.status_code == 202
+        task_id = response.json()["taskId"]
+
+        task_response = None
+        for _ in range(20):
+            task_response = await client.get(f"/api/v1/tasks/{task_id}")
+            if task_response.json()["status"] == "SUCCEEDED":
+                break
+            await asyncio.sleep(0.01)
+
+        assert task_response is not None
+        payload = task_response.json()
+        assert payload["taskKind"] == "VERIFICATION"
+        assert payload["transcription"]["fullText"] == "饮用水，白砂唐"
+        assert payload["verification"]["summary"]["checkedFieldCount"] == 1
+        assert payload["verification"]["items"][0]["actualText"] == "饮用水，白砂糖"
+        assert payload["verification"]["items"][0]["status"] == "PASS"

@@ -4,6 +4,7 @@ from backlabel_verify_service.data.adaptive_block_ocr_provider import AdaptiveBl
 from backlabel_verify_service.domain.models import (
     BoundingBox,
     ComparisonRule,
+    ExpectedFieldInput,
     ExpectedField,
     OcrProviderResult,
     PipelineProfile,
@@ -126,3 +127,56 @@ def test_build_default_uses_adaptive_block_ocr_provider_for_pdf_fallback() -> No
 
     assert isinstance(ocr_runner._block_ocr_provider, AdaptiveBlockOcrProvider)
     assert isinstance(llm_runner._block_ocr_provider, AdaptiveBlockOcrProvider)
+
+
+async def test_submit_transcription_task_returns_transcription_result() -> None:
+    service = build_test_service()
+
+    task = await service.submit_transcription_task(
+        filename="sample.png",
+        file_bytes=b"fake-image",
+        content_type="image/png",
+        document_id="doc-pass",
+        template_id=None,
+        debug=True,
+    )
+    await service.run_task(task.task_id)
+    finished_task = await service.get_task(task.task_id)
+
+    assert finished_task is not None
+    assert finished_task.status == "SUCCEEDED"
+    assert finished_task.transcription is not None
+    assert finished_task.transcription.full_text == "饮用水，白砂唐"
+    assert finished_task.transcription.blocks[0].text == "饮用水，白砂唐"
+    assert finished_task.verification is None
+
+
+async def test_submit_verification_task_accepts_inline_expected_fields() -> None:
+    service = build_test_service()
+
+    task = await service.submit_verification_task(
+        filename="sample.png",
+        file_bytes=b"fake-image",
+        content_type="image/png",
+        expected_fields=[
+            ExpectedFieldInput(
+                field_key="ingredients",
+                expected_text="饮用水，白砂糖",
+                comparison_rule=ComparisonRule.EXACT_MATCH,
+                required=True,
+                review_confidence_threshold=0.6,
+            )
+        ],
+        document_id="doc-pass",
+        template_id=None,
+        debug=True,
+    )
+    await service.run_task(task.task_id)
+    finished_task = await service.get_task(task.task_id)
+
+    assert finished_task is not None
+    assert finished_task.status == "SUCCEEDED"
+    assert finished_task.transcription is not None
+    assert finished_task.verification is not None
+    assert finished_task.verification.items[0].actual_text == "饮用水，白砂糖"
+    assert finished_task.verification.items[0].status == "PASS"

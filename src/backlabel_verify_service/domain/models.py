@@ -134,3 +134,83 @@ class VerificationReport:
     items: list[VerificationItem]
     pipeline_profile: PipelineProfile
     artifacts: list[ArtifactReference] = field(default_factory=list)
+
+
+class WorkflowStage(StrEnum):
+    NORMALIZE = "normalize"
+    PARSE_STRUCTURED = "parse_structured"
+    TRANSCRIBE_PAGE_OR_BLOCK = "transcribe_page_or_block"
+    REWRITE_OR_RECOVER = "rewrite_or_recover"
+    FUSE_TRANSCRIPT = "fuse_transcript"
+    COMPARE_FIELDS = "compare_fields"
+    BUILD_VIEW = "build_view"
+
+
+@dataclass(slots=True)
+class NormalizedDocument:
+    filename: str
+    content_type: str
+    source_filename: str
+    source_content_type: str
+
+
+@dataclass(slots=True)
+class TranscriptLine:
+    text: str
+    confidence: float
+    provider_name: str
+    bounding_box: BoundingBox
+    source_stage: str
+    polygon: tuple[tuple[float, float], ...] = field(default_factory=tuple)
+
+
+@dataclass(slots=True)
+class TranscriptBlock:
+    block_id: str
+    page_number: int
+    text: str
+    provider_name: str
+    confidence: float
+    bounding_box: BoundingBox
+    source_stage: str
+    block_type: str = "text"
+    lines: list[TranscriptLine] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class TranscriptionResult:
+    normalized_document: NormalizedDocument
+    blocks: list[TranscriptBlock]
+    full_text: str
+    executed_stages: list[WorkflowStage] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ExpectedFieldInput:
+    field_key: str
+    expected_text: str
+    comparison_rule: ComparisonRule = ComparisonRule.EXACT_MATCH
+    required: bool = True
+    review_confidence_threshold: float = 0.6
+
+
+@dataclass(slots=True)
+class FieldVerificationResult:
+    field_key: str
+    expected_text: str
+    actual_text: str
+    status: VerificationStatus
+    matched_rule: str
+    decision_reason: str
+    ocr_raw_text: str | None = None
+    llm_corrected_text: str | None = None
+    diffs: list[dict[str, str]] = field(default_factory=list)
+    evidence: VerificationEvidence | None = None
+
+
+@dataclass(slots=True)
+class VerificationResult:
+    status: VerificationStatus
+    summary: VerificationSummary
+    items: list[FieldVerificationResult]
+    artifacts: list[ArtifactReference] = field(default_factory=list)

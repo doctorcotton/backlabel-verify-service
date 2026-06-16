@@ -6,7 +6,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from backlabel_verify_service.application.models import ParsedDocument
-from backlabel_verify_service.application.models import TaskStatus, VerificationTask
+from backlabel_verify_service.application.models import TaskKind, TaskStatus, VerificationTask
 from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineNotSupportedError, PipelineRegistry
 from backlabel_verify_service.application.ports import (
     ArtifactContentStore,
@@ -20,7 +20,17 @@ from backlabel_verify_service.application.ports import (
     TaskRepository,
     TelemetryRecorder,
 )
-from backlabel_verify_service.domain.models import ArtifactReference, ArtifactStoragePointer, PipelineProfile, VerificationError
+from backlabel_verify_service.application.transcription_use_cases import (
+    TranscribeDocumentUseCase,
+    VerifyTranscriptionUseCase,
+)
+from backlabel_verify_service.domain.models import (
+    ArtifactReference,
+    ArtifactStoragePointer,
+    ExpectedFieldInput,
+    PipelineProfile,
+    VerificationError,
+)
 from backlabel_verify_service.domain.verification import compare_extractions
 
 
@@ -54,6 +64,8 @@ class VerifyDocumentUseCase:
         artifact_content_store: ArtifactContentStore,
         job_dispatcher: JobDispatcher,
         telemetry_recorder: TelemetryRecorder,
+        transcribe_document_use_case: TranscribeDocumentUseCase | None = None,
+        verify_transcription_use_case: VerifyTranscriptionUseCase | None = None,
     ) -> None:
         self._task_repository = task_repository
         self._expected_field_provider = expected_field_provider
@@ -64,6 +76,8 @@ class VerifyDocumentUseCase:
         self._artifact_content_store = artifact_content_store
         self._job_dispatcher = job_dispatcher
         self.telemetry_recorder = telemetry_recorder
+        self._transcribe_document_use_case = transcribe_document_use_case
+        self._verify_transcription_use_case = verify_transcription_use_case
 
     async def submit(
         self,
@@ -96,6 +110,80 @@ class VerifyDocumentUseCase:
             task_id=task.task_id,
             trace_id=task.trace_id,
             pipeline_profile=task.pipeline_profile.value,
+        )
+        await self._queue_task(task)
+        return task
+
+    async def submit_transcription(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        document_id: str | None,
+        template_id: str | None,
+        debug: bool,
+    ) -> VerificationTask:
+        task = VerificationTask(
+            task_id=f"task_{uuid4().hex}",
+            trace_id=f"trace_{uuid4().hex}",
+            document_id=document_id,
+            pipeline_profile=PipelineProfile.OCR_ONLY,
+            filename=filename,
+            content_type=content_type,
+            template_id=template_id,
+            debug=debug,
+            status=TaskStatus.PENDING,
+            task_kind=TaskKind.TRANSCRIPTION,
+        )
+        await self._task_repository.save_task(task)
+        task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
+        task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+        await self._task_repository.update_task(task)
+        self.telemetry_recorder.record_event(
+            "task_submitted",
+            task_id=task.task_id,
+            trace_id=task.trace_id,
+            pipeline_profile=task.pipeline_profile.value,
+            task_kind=task.task_kind.value,
+        )
+        await self._queue_task(task)
+        return task
+
+    async def submit_verification(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        expected_fields: list[ExpectedFieldInput],
+        document_id: str | None,
+        template_id: str | None,
+        debug: bool,
+    ) -> VerificationTask:
+        task = VerificationTask(
+            task_id=f"task_{uuid4().hex}",
+            trace_id=f"trace_{uuid4().hex}",
+            document_id=document_id,
+            pipeline_profile=PipelineProfile.OCR_THEN_LLM,
+            filename=filename,
+            content_type=content_type,
+            template_id=template_id,
+            debug=debug,
+            status=TaskStatus.PENDING,
+            task_kind=TaskKind.VERIFICATION,
+            expected_fields_input=list(expected_fields),
+        )
+        await self._task_repository.save_task(task)
+        task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
+        task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+        await self._task_repository.update_task(task)
+        self.telemetry_recorder.record_event(
+            "task_submitted",
+            task_id=task.task_id,
+            trace_id=task.trace_id,
+            pipeline_profile=task.pipeline_profile.value,
+            task_kind=task.task_kind.value,
         )
         await self._queue_task(task)
         return task
@@ -168,57 +256,10 @@ class VerifyDocumentUseCase:
         task_started_at = perf_counter()
 
         try:
-            source_file_bytes = await self._load_source_file(task)
-            parsed_document = await self._parse_structured_document(task=task, source_file_bytes=source_file_bytes)
-            prepared_source = await self._prepare_source_document(task=task, source_file_bytes=source_file_bytes)
-            expected_fields = await self._fetch_expected_fields(task)
-            runner = self._pipeline_registry.get_runner(task.pipeline_profile)
-            try:
-                pipeline_result = await runner.run(
-                    PipelineContext(
-                        task_id=task.task_id,
-                        trace_id=task.trace_id,
-                        filename=prepared_source.filename,
-                        file_bytes=prepared_source.file_bytes,
-                        document_id=task.document_id,
-                        template_id=task.template_id,
-                        debug=task.debug,
-                        pipeline_profile=task.pipeline_profile,
-                        expected_fields=expected_fields,
-                        source_filename=task.filename,
-                        source_file_bytes=source_file_bytes,
-                        source_content_type=task.content_type,
-                        parsed_document=parsed_document,
-                    )
-                )
-            except TimeoutError:
-                raise
-            except Exception as error:
-                raise ProviderInvocationError(str(error)) from error
-            self._validate_pipeline_result(pipeline_result.extraction_items)
-            await self._persist_pipeline_result(
-                task,
-                pipeline_result.stage_artifacts,
-                pipeline_result.stage_metrics,
-                pipeline_result.provider_events,
-            )
-
-            report = compare_extractions(
-                expected_fields=expected_fields,
-                extraction_items=pipeline_result.extraction_items,
-                pipeline_profile=task.pipeline_profile,
-            )
-            await self._save_artifact(
-                task=task,
-                stage_name="verification_report",
-                provider_name="verification-kernel",
-                content_type="application/json",
-                content=report.status.value,
-            )
-            report.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
-
-            task.report = report
-            task.artifacts = report.artifacts
+            if task.task_kind == TaskKind.LEGACY_VERIFY:
+                await self._run_legacy_task(task)
+            else:
+                await self._run_modern_task(task)
             task.status = TaskStatus.SUCCEEDED
             task.finished_at = datetime.now(tz=UTC)
             await self._task_repository.update_task(task)
@@ -268,6 +309,115 @@ class VerifyDocumentUseCase:
             if finished_task is not None:
                 results.append(finished_task)
         return results
+
+    async def _run_legacy_task(self, task: VerificationTask) -> None:
+        source_file_bytes = await self._load_source_file(task)
+        parsed_document = await self._parse_structured_document(task=task, source_file_bytes=source_file_bytes)
+        prepared_source = await self._prepare_source_document(task=task, source_file_bytes=source_file_bytes)
+        expected_fields = await self._fetch_expected_fields(task)
+        runner = self._pipeline_registry.get_runner(task.pipeline_profile)
+        try:
+            pipeline_result = await runner.run(
+                PipelineContext(
+                    task_id=task.task_id,
+                    trace_id=task.trace_id,
+                    filename=prepared_source.filename,
+                    file_bytes=prepared_source.file_bytes,
+                    document_id=task.document_id or "legacy-verify",
+                    template_id=task.template_id,
+                    debug=task.debug,
+                    pipeline_profile=task.pipeline_profile or PipelineProfile.OCR_ONLY,
+                    expected_fields=expected_fields,
+                    source_filename=task.filename,
+                    source_file_bytes=source_file_bytes,
+                    source_content_type=task.content_type,
+                    parsed_document=parsed_document,
+                )
+            )
+        except TimeoutError:
+            raise
+        except Exception as error:
+            raise ProviderInvocationError(str(error)) from error
+        self._validate_pipeline_result(pipeline_result.extraction_items)
+        await self._persist_pipeline_result(
+            task,
+            pipeline_result.stage_artifacts,
+            pipeline_result.stage_metrics,
+            pipeline_result.provider_events,
+        )
+        report = compare_extractions(
+            expected_fields=expected_fields,
+            extraction_items=pipeline_result.extraction_items,
+            pipeline_profile=task.pipeline_profile,
+        )
+        await self._save_artifact(
+            task=task,
+            stage_name="verification_report",
+            provider_name="verification-kernel",
+            content_type="application/json",
+            content=report.status.value,
+        )
+        report.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+        task.report = report
+        task.artifacts = report.artifacts
+
+    async def _run_modern_task(self, task: VerificationTask) -> None:
+        if self._transcribe_document_use_case is None:
+            raise RuntimeError("transcribe document use case is not configured")
+        source_file_bytes = await self._load_source_file(task)
+        transcription_execution = await self._transcribe_document_use_case.execute(
+            filename=task.filename,
+            content_type=task.content_type,
+            source_file_bytes=source_file_bytes,
+            document_id=task.document_id,
+            template_id=task.template_id,
+            debug=task.debug,
+        )
+        await self._persist_pipeline_result(
+            task,
+            transcription_execution.stage_artifacts,
+            transcription_execution.stage_metrics,
+            transcription_execution.provider_events,
+        )
+        task.transcription = transcription_execution.transcription_result
+        if task.task_kind == TaskKind.VERIFICATION:
+            if self._verify_transcription_use_case is None:
+                raise RuntimeError("verify transcription use case is not configured")
+            prepared_source = transcription_execution.prepared_source
+            verification_execution = await self._verify_transcription_use_case.execute(
+                transcription_result=transcription_execution.transcription_result,
+                expected_fields=task.expected_fields_input,
+                pipeline_context=PipelineContext(
+                    task_id=task.task_id,
+                    trace_id=task.trace_id,
+                    filename=prepared_source.filename,
+                    file_bytes=prepared_source.file_bytes,
+                    document_id=task.document_id or "verification-inline",
+                    template_id=task.template_id,
+                    debug=task.debug,
+                    pipeline_profile=task.pipeline_profile or PipelineProfile.OCR_THEN_LLM,
+                    expected_fields=[],
+                    source_filename=task.filename,
+                    source_file_bytes=source_file_bytes,
+                    source_content_type=task.content_type,
+                    parsed_document=transcription_execution.parsed_document,
+                ),
+            )
+            await self._persist_pipeline_result(
+                task,
+                verification_execution.stage_artifacts,
+                verification_execution.stage_metrics,
+                [],
+            )
+            task.verification = verification_execution.verification_result
+            await self._save_artifact(
+                task=task,
+                stage_name="verification_result",
+                provider_name="verification-kernel-v2",
+                content_type="application/json",
+                content=json.dumps(self._serialize_verification_result(task.verification), ensure_ascii=False),
+            )
+        task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
 
     async def _queue_task(self, task: VerificationTask) -> None:
         task.status = TaskStatus.QUEUED
@@ -578,5 +728,27 @@ class VerifyDocumentUseCase:
                     },
                 }
                 for block in parsed_document.blocks
+            ],
+        }
+
+    def _serialize_verification_result(self, verification_result) -> dict[str, object]:
+        return {
+            "status": verification_result.status.value,
+            "summary": {
+                "checkedFieldCount": verification_result.summary.checked_field_count,
+                "passCount": verification_result.summary.pass_count,
+                "failCount": verification_result.summary.fail_count,
+                "reviewCount": verification_result.summary.review_count,
+            },
+            "items": [
+                {
+                    "fieldKey": item.field_key,
+                    "expectedText": item.expected_text,
+                    "actualText": item.actual_text,
+                    "status": item.status.value,
+                    "matchedRule": item.matched_rule,
+                    "decisionReason": item.decision_reason,
+                }
+                for item in verification_result.items
             ],
         }

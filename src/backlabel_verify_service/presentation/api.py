@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from backlabel_verify_service.application.models import VerificationTask
+from backlabel_verify_service.application.models import TaskKind, VerificationTask
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.domain.models import PipelineProfile
+from backlabel_verify_service.domain.models import ComparisonRule, ExpectedFieldInput, PipelineProfile
 from backlabel_verify_service.presentation.schemas import (
     ArtifactReferencePayload,
     TaskPayload,
@@ -94,6 +96,50 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         )
         return {"items": [serialize_task(task) for task in tasks]}
 
+    @router.post("/transcriptions", status_code=202)
+    async def submit_transcription_task(
+        file: UploadFile = File(...),
+        documentId: str | None = Form(default=None),
+        templateId: str | None = Form(default=None),
+        debug: bool = Form(default=False),
+    ) -> JSONResponse:
+        task = await service.submit_transcription_task(
+            filename=file.filename or "uploaded-file",
+            file_bytes=await file.read(),
+            content_type=file.content_type,
+            document_id=documentId,
+            template_id=templateId,
+            debug=debug,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={"taskId": task.task_id, "traceId": task.trace_id},
+            headers={"X-Trace-Id": task.trace_id},
+        )
+
+    @router.post("/verifications", status_code=202)
+    async def submit_verification_task(
+        file: UploadFile = File(...),
+        expectedFields: str = Form(...),
+        documentId: str | None = Form(default=None),
+        templateId: str | None = Form(default=None),
+        debug: bool = Form(default=False),
+    ) -> JSONResponse:
+        task = await service.submit_verification_task(
+            filename=file.filename or "uploaded-file",
+            file_bytes=await file.read(),
+            content_type=file.content_type,
+            expected_fields=_parse_expected_fields(expectedFields),
+            document_id=documentId,
+            template_id=templateId,
+            debug=debug,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={"taskId": task.task_id, "traceId": task.trace_id},
+            headers={"X-Trace-Id": task.trace_id},
+        )
+
     return router
 
 
@@ -113,8 +159,9 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
     payload = TaskPayload(
         taskId=task.task_id,
         traceId=task.trace_id,
+        taskKind=task.task_kind.value,
         documentId=task.document_id,
-        pipelineProfile=task.pipeline_profile.value,
+        pipelineProfile=task.pipeline_profile.value if task.pipeline_profile is not None else None,
         status=task.status.value,
         createdAt=task.created_at.isoformat(),
         startedAt=task.started_at.isoformat() if task.started_at is not None else None,
@@ -128,6 +175,8 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
             if task.error is not None
             else None
         ),
+        transcription=_serialize_transcription(task),
+        verification=_serialize_verification(task),
     ).model_dump()
     if task.report is not None:
         payload["report"] = {
@@ -186,3 +235,125 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
             ],
         }
     return payload
+
+
+def _parse_expected_fields(payload: str) -> list[ExpectedFieldInput]:
+    try:
+        raw_items = json.loads(payload)
+    except json.JSONDecodeError as error:
+        raise HTTPException(status_code=400, detail=f"expectedFields 不是合法 JSON: {error}") from error
+    if not isinstance(raw_items, list):
+        raise HTTPException(status_code=400, detail="expectedFields 必须是 JSON 数组")
+    items: list[ExpectedFieldInput] = []
+    for raw_item in raw_items:
+        if not isinstance(raw_item, dict):
+            raise HTTPException(status_code=400, detail="expectedFields 项必须是对象")
+        try:
+            comparison_rule = ComparisonRule(str(raw_item.get("comparisonRule") or ComparisonRule.EXACT_MATCH.value))
+            items.append(
+                ExpectedFieldInput(
+                    field_key=str(raw_item["fieldKey"]),
+                    expected_text=str(raw_item["expectedText"]),
+                    comparison_rule=comparison_rule,
+                    required=bool(raw_item.get("required", True)),
+                    review_confidence_threshold=float(raw_item.get("reviewConfidenceThreshold", 0.6)),
+                )
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise HTTPException(status_code=400, detail=f"expectedFields 项格式非法: {error}") from error
+    return items
+
+
+def _serialize_transcription(task: VerificationTask) -> dict[str, object] | None:
+    if task.transcription is None:
+        return None
+    return {
+        "fullText": task.transcription.full_text,
+        "normalizedDocument": {
+            "filename": task.transcription.normalized_document.filename,
+            "contentType": task.transcription.normalized_document.content_type,
+            "sourceFilename": task.transcription.normalized_document.source_filename,
+            "sourceContentType": task.transcription.normalized_document.source_content_type,
+        },
+        "executedStages": [stage.value for stage in task.transcription.executed_stages],
+        "blocks": [
+            {
+                "blockId": block.block_id,
+                "pageNumber": block.page_number,
+                "text": block.text,
+                "providerName": block.provider_name,
+                "confidence": block.confidence,
+                "sourceStage": block.source_stage,
+                "blockType": block.block_type,
+                "boundingBox": {
+                    "left": block.bounding_box.left,
+                    "top": block.bounding_box.top,
+                    "width": block.bounding_box.width,
+                    "height": block.bounding_box.height,
+                },
+                "lines": [
+                    {
+                        "text": line.text,
+                        "confidence": line.confidence,
+                        "providerName": line.provider_name,
+                        "sourceStage": line.source_stage,
+                        "boundingBox": {
+                            "left": line.bounding_box.left,
+                            "top": line.bounding_box.top,
+                            "width": line.bounding_box.width,
+                            "height": line.bounding_box.height,
+                        },
+                    }
+                    for line in block.lines
+                ],
+            }
+            for block in task.transcription.blocks
+        ],
+    }
+
+
+def _serialize_verification(task: VerificationTask) -> dict[str, object] | None:
+    if task.verification is None:
+        return None
+    return {
+        "status": task.verification.status.value,
+        "summary": {
+            "checkedFieldCount": task.verification.summary.checked_field_count,
+            "passCount": task.verification.summary.pass_count,
+            "failCount": task.verification.summary.fail_count,
+            "reviewCount": task.verification.summary.review_count,
+        },
+        "items": [
+            {
+                "fieldKey": item.field_key,
+                "expectedText": item.expected_text,
+                "actualText": item.actual_text,
+                "status": item.status.value,
+                "matchedRule": item.matched_rule,
+                "decisionReason": item.decision_reason,
+                "ocrRawText": item.ocr_raw_text,
+                "llmCorrectedText": item.llm_corrected_text,
+                "diffs": item.diffs,
+                "evidence": (
+                    {
+                        "providerName": item.evidence.provider_name,
+                        "confidence": item.evidence.confidence,
+                        "sourceStage": item.evidence.source_stage,
+                        "boundingBox": (
+                            {
+                                "left": item.evidence.bounding_box.left,
+                                "top": item.evidence.bounding_box.top,
+                                "width": item.evidence.bounding_box.width,
+                                "height": item.evidence.bounding_box.height,
+                            }
+                            if item.evidence.bounding_box is not None
+                            else None
+                        ),
+                    }
+                    if item.evidence is not None
+                    else None
+                ),
+            }
+            for item in task.verification.items
+        ],
+    }

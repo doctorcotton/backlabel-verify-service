@@ -8,9 +8,12 @@ from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
     BoundingBox,
+    ExpectedFieldInput,
     PipelineProfile,
+    TranscriptionResult,
     VerificationError,
     VerificationReport,
+    VerificationResult,
 )
 
 
@@ -22,24 +25,34 @@ class TaskStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class TaskKind(StrEnum):
+    LEGACY_VERIFY = "LEGACY_VERIFY"
+    TRANSCRIPTION = "TRANSCRIPTION"
+    VERIFICATION = "VERIFICATION"
+
+
 @dataclass(slots=True)
 class VerificationTask:
     task_id: str
     trace_id: str
-    document_id: str
-    pipeline_profile: PipelineProfile
+    document_id: str | None
+    pipeline_profile: PipelineProfile | None
     filename: str
     content_type: str | None
     template_id: str | None
     debug: bool
     status: TaskStatus
+    task_kind: TaskKind = TaskKind.LEGACY_VERIFY
     created_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
     started_at: datetime | None = None
     finished_at: datetime | None = None
     report: VerificationReport | None = None
+    transcription: TranscriptionResult | None = None
+    verification: VerificationResult | None = None
     error: VerificationError | None = None
     source_file_ref: ArtifactStoragePointer | None = None
     artifacts: list[ArtifactReference] = field(default_factory=list)
+    expected_fields_input: list[ExpectedFieldInput] = field(default_factory=list)
 
 
 @dataclass(slots=True)

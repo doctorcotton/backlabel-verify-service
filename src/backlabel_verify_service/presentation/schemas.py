@@ -37,11 +37,14 @@ class TaskPayload(BaseModel):
 
     taskId: str
     traceId: str
-    documentId: str
-    pipelineProfile: str
+    taskKind: str
+    documentId: str | None
+    pipelineProfile: str | None
     status: str
     createdAt: str
     startedAt: str | None
     finishedAt: str | None
     error: VerificationErrorPayload | None = None
+    transcription: dict[str, object] | None = None
+    verification: dict[str, object] | None = None
     report: dict[str, object] | None = None
