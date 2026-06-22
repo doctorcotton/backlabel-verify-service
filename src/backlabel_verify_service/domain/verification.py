@@ -14,6 +14,7 @@ from backlabel_verify_service.domain.models import (
     RecognizedTextLine,
     VerificationEvidence,
     VerificationItem,
+    VerificationMismatchLocation,
     VerificationReport,
     VerificationStatus,
     VerificationSummary,
@@ -35,8 +36,8 @@ def normalize_text(value: str) -> str:
     return normalized
 
 
-def build_character_diffs(expected_text: str, actual_text: str) -> list[dict[str, str]]:
-    diffs: list[dict[str, str]] = []
+def build_character_diffs(expected_text: str, actual_text: str) -> list[dict[str, object]]:
+    diffs: list[dict[str, object]] = []
     matcher = SequenceMatcher(a=list(expected_text), b=list(actual_text))
     for opcode, left_start, left_end, right_start, right_end in matcher.get_opcodes():
         if opcode == "equal":
@@ -44,8 +45,12 @@ def build_character_diffs(expected_text: str, actual_text: str) -> list[dict[str
         diffs.append(
             {
                 "type": opcode,
-                "expected": "".join(expected_text[left_start:left_end]),
-                "actual": "".join(actual_text[right_start:right_end]),
+                "expectedText": "".join(expected_text[left_start:left_end]),
+                "actualText": "".join(actual_text[right_start:right_end]),
+                "expectedStart": left_start,
+                "expectedEnd": left_end,
+                "actualStart": right_start,
+                "actualEnd": right_end,
             }
         )
     return diffs
@@ -111,6 +116,7 @@ def compare_extractions(
                     status=VerificationStatus.FAIL,
                     matched_rule="missing_as_fail",
                     decision_reason="expected_field_missing",
+                    recognized_text="",
                 )
             )
             continue
@@ -140,9 +146,18 @@ def compare_extractions(
                 status=status,
                 matched_rule=expected_field.comparison_rule.value,
                 decision_reason=decision_reason,
+                recognized_text=actual_text,
                 ocr_raw_text=extraction_item.ocr_raw_text,
                 llm_corrected_text=extraction_item.llm_corrected_text,
                 diffs=diffs,
+                mismatch_location=(
+                    VerificationMismatchLocation(
+                        bounding_box=extraction_item.evidence_bbox,
+                        diff_spans=diffs,
+                    )
+                    if diffs
+                    else None
+                ),
                 evidence=evidence,
             )
         )
@@ -177,12 +192,15 @@ def _resolve_status(
     normalized_expected_text: str,
     normalized_actual_text: str,
 ) -> tuple[VerificationStatus, str]:
-    if expected_field.comparison_rule != ComparisonRule.EXACT_MATCH:
+    if expected_field.comparison_rule not in {ComparisonRule.EXACT_MATCH, ComparisonRule.VERBATIM_MATCH}:
         raise ValueError(f"unsupported comparison rule: {expected_field.comparison_rule}")
 
     if extraction_item.text == expected_field.expected_text:
         return VerificationStatus.PASS, "exact_text_matched"
-    if normalized_expected_text == normalized_actual_text:
+    if (
+        expected_field.comparison_rule == ComparisonRule.EXACT_MATCH
+        and normalized_expected_text == normalized_actual_text
+    ):
         return VerificationStatus.PASS, "normalized_text_matched"
     if extraction_item.confidence < expected_field.review_confidence_threshold:
         return VerificationStatus.REVIEW, "text_mismatch_but_low_confidence"

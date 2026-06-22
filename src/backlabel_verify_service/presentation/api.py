@@ -152,7 +152,10 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
             filename=file.filename or "uploaded-file",
             file_bytes=await file.read(),
             content_type=file.content_type,
-            expected_fields=_parse_expected_fields(expectedFields),
+            expected_fields=_parse_expected_fields(
+                expectedFields,
+                default_comparison_rule=ComparisonRule.VERBATIM_MATCH,
+            ),
             document_id=documentId,
             debug=debug,
         )
@@ -241,9 +244,11 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
                     "status": item.status.value,
                     "matchedRule": item.matched_rule,
                     "decisionReason": item.decision_reason,
+                    "recognizedText": item.recognized_text,
                     "ocrRawText": item.ocr_raw_text,
                     "llmCorrectedText": item.llm_corrected_text,
                     "diffs": item.diffs,
+                    "mismatchLocation": _serialize_mismatch_location(item.mismatch_location),
                     "evidence": (
                         VerificationEvidencePayload(
                             providerName=item.evidence.provider_name,
@@ -282,7 +287,11 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
     return payload
 
 
-def _parse_expected_fields(payload: str) -> list[ExpectedFieldInput]:
+def _parse_expected_fields(
+    payload: str,
+    *,
+    default_comparison_rule: ComparisonRule = ComparisonRule.EXACT_MATCH,
+) -> list[ExpectedFieldInput]:
     try:
         raw_items = json.loads(payload)
     except json.JSONDecodeError as error:
@@ -294,7 +303,7 @@ def _parse_expected_fields(payload: str) -> list[ExpectedFieldInput]:
         if not isinstance(raw_item, dict):
             raise HTTPException(status_code=400, detail="expectedFields 项必须是对象")
         try:
-            comparison_rule = ComparisonRule(str(raw_item.get("comparisonRule") or ComparisonRule.EXACT_MATCH.value))
+            comparison_rule = ComparisonRule(str(raw_item.get("comparisonRule") or default_comparison_rule.value))
             items.append(
                 ExpectedFieldInput(
                     field_key=str(raw_item["fieldKey"]),
@@ -396,9 +405,11 @@ def _serialize_verification(task: VerificationTask) -> dict[str, object] | None:
                 "status": item.status.value,
                 "matchedRule": item.matched_rule,
                 "decisionReason": item.decision_reason,
+                "recognizedText": item.recognized_text,
                 "ocrRawText": item.ocr_raw_text,
                 "llmCorrectedText": item.llm_corrected_text,
                 "diffs": item.diffs,
+                "mismatchLocation": _serialize_mismatch_location(item.mismatch_location),
                 "evidence": (
                     {
                         "providerName": item.evidence.provider_name,
@@ -421,6 +432,24 @@ def _serialize_verification(task: VerificationTask) -> dict[str, object] | None:
             }
             for item in task.verification.items
         ],
+    }
+
+
+def _serialize_mismatch_location(mismatch_location) -> dict[str, object] | None:
+    if mismatch_location is None:
+        return None
+    return {
+        "boundingBox": (
+            {
+                "left": mismatch_location.bounding_box.left,
+                "top": mismatch_location.bounding_box.top,
+                "width": mismatch_location.bounding_box.width,
+                "height": mismatch_location.bounding_box.height,
+            }
+            if mismatch_location.bounding_box is not None
+            else None
+        ),
+        "diffSpans": mismatch_location.diff_spans,
     }
 
 

@@ -39,6 +39,7 @@ markers = [
   "real_file: 真实样本专项测试，只在手动显式触发时运行",
   "mineru_api: MinerU 官方 API 专项测试，仅本地手动调试使用",
   "openai_vision: 真实样本 OpenAI 视觉专项测试，仅本地手动调试使用",
+  "live_vlm: agent_vlm_only 真实 VLM 评测，需 RUN_LIVE_VLM=1",
 ]
 
 [tool.hatch.build.targets.wheel]

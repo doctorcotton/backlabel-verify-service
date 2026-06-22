@@ -9,8 +9,6 @@ from backlabel_verify_service.application.models import (
     ProviderRegionOcrResult,
 )
 from backlabel_verify_service.application.ports import RefereeAgentGateway
-from backlabel_verify_service.domain.models import ExpectedField, VerificationStatus
-from backlabel_verify_service.domain.verification import build_character_diffs, normalize_text
 
 
 @dataclass(slots=True, frozen=True)
@@ -30,7 +28,6 @@ class FieldDecisionService:
         self,
         *,
         field_plan: AgentFieldPlan,
-        expected_field: ExpectedField,
         candidate_matrices: list[CandidateOcrMatrix],
         trace_id: str,
     ) -> FieldDecisionOutcome:
@@ -38,18 +35,12 @@ class FieldDecisionService:
         if not ranked_candidates:
             return FieldDecisionOutcome(
                 field_key=field_plan.field_key,
-                expected_text=expected_field.expected_text,
-                actual_text="",
+                recognized_text="",
                 confidence=0.0,
-                status=VerificationStatus.REVIEW,
-                matched_rule=expected_field.comparison_rule.value,
                 decision_reason="agent_no_usable_provider_text",
-                comparison_rule=expected_field.comparison_rule,
                 selected_candidate_id=None,
                 selected_provider_name=None,
                 bounding_box=None,
-                ocr_raw_text=None,
-                llm_corrected_text="",
             )
 
         top_candidate = ranked_candidates[0]
@@ -57,16 +48,10 @@ class FieldDecisionService:
         if has_disagreement and self._referee_gateway is not None:
             referee_decision = await self._referee_gateway.decide(
                 field_plan=field_plan,
-                expected_field=expected_field,
                 candidate_matrices=candidate_matrices,
                 trace_id=trace_id,
             )
             final_text = referee_decision.final_text.strip()
-            resolved_status = self._resolve_status(
-                expected_field=expected_field,
-                actual_text=final_text,
-                confidence=referee_decision.confidence,
-            )
             selected_matrix = self._select_matrix_by_candidate_id(candidate_matrices, referee_decision.selected_candidate_id)
             selected_bbox = selected_matrix.crop.bounding_box if selected_matrix is not None and selected_matrix.crop is not None else (
                 selected_matrix.candidate.bounding_box if selected_matrix is not None else None
@@ -74,52 +59,31 @@ class FieldDecisionService:
             provider_results = selected_matrix.provider_results if selected_matrix is not None else []
             return FieldDecisionOutcome(
                 field_key=field_plan.field_key,
-                expected_text=expected_field.expected_text,
-                actual_text=final_text,
+                recognized_text=final_text,
                 confidence=referee_decision.confidence,
-                status=resolved_status,
-                matched_rule=expected_field.comparison_rule.value,
                 decision_reason=f"referee:{referee_decision.rationale}",
-                comparison_rule=expected_field.comparison_rule,
                 selected_candidate_id=referee_decision.selected_candidate_id,
                 selected_provider_name=referee_decision.selected_provider_name,
                 bounding_box=selected_bbox,
-                ocr_raw_text=final_text or None,
-                llm_corrected_text=final_text,
                 disagreeing_providers=referee_decision.disagreeing_providers,
                 provider_results=provider_results,
             )
 
         final_text = top_candidate.agreed_text.strip()
-        resolved_status = self._resolve_status(
-            expected_field=expected_field,
-            actual_text=final_text,
-            confidence=top_candidate.best_provider_result.confidence,
-        )
         return FieldDecisionOutcome(
             field_key=field_plan.field_key,
-            expected_text=expected_field.expected_text,
-            actual_text=final_text,
+            recognized_text=final_text,
             confidence=top_candidate.best_provider_result.confidence,
-            status=resolved_status,
-            matched_rule=expected_field.comparison_rule.value,
             decision_reason=self._build_consensus_reason(
                 provider_count=top_candidate.provider_count,
                 confidence=top_candidate.best_provider_result.confidence,
-                status=resolved_status,
             ),
-            comparison_rule=expected_field.comparison_rule,
             selected_candidate_id=top_candidate.matrix.candidate.candidate_id,
             selected_provider_name=top_candidate.best_provider_result.provider_name,
             bounding_box=top_candidate.matrix.crop.bounding_box if top_candidate.matrix.crop is not None else top_candidate.matrix.candidate.bounding_box,
-            ocr_raw_text=top_candidate.best_provider_result.text,
-            llm_corrected_text=final_text,
             disagreeing_providers=[],
             provider_results=top_candidate.matrix.provider_results,
         )
-
-    def build_diffs(self, *, expected_text: str, actual_text: str) -> list[dict[str, str]]:
-        return build_character_diffs(expected_text, actual_text)
 
     def _rank_candidates(self, candidate_matrices: list[CandidateOcrMatrix]) -> list[_RankedCandidate]:
         ranked: list[_RankedCandidate] = []
@@ -129,7 +93,7 @@ class FieldDecisionService:
                 continue
             grouped: dict[str, list[ProviderRegionOcrResult]] = {}
             for result in usable_results:
-                grouped.setdefault(result.normalized_text, []).append(result)
+                grouped.setdefault(result.text, []).append(result)
             best_group = max(
                 grouped.values(),
                 key=lambda items: (len(items), max(item.confidence for item in items), sum(item.confidence for item in items)),
@@ -156,42 +120,20 @@ class FieldDecisionService:
         )
 
     def _has_disagreement(self, provider_results: list[ProviderRegionOcrResult]) -> bool:
-        normalized_values = {
-            result.normalized_text
+        text_values = {
+            result.text.strip()
             for result in provider_results
             if result.error_message is None and result.text.strip()
         }
-        return len(normalized_values) > 1
-
-    def _resolve_status(
-        self,
-        *,
-        expected_field: ExpectedField,
-        actual_text: str,
-        confidence: float,
-    ) -> VerificationStatus:
-        normalized_expected = normalize_text(expected_field.expected_text)
-        normalized_actual = normalize_text(actual_text)
-        if actual_text == expected_field.expected_text:
-            return VerificationStatus.PASS
-        if normalized_actual and normalized_actual == normalized_expected:
-            return VerificationStatus.PASS
-        if confidence < expected_field.review_confidence_threshold:
-            return VerificationStatus.REVIEW
-        return VerificationStatus.FAIL
+        return len(text_values) > 1
 
     def _build_consensus_reason(
         self,
         *,
         provider_count: int,
         confidence: float,
-        status: VerificationStatus,
     ) -> str:
-        if status == VerificationStatus.PASS:
-            return f"provider_consensus_matched:{provider_count}:{confidence:.2f}"
-        if status == VerificationStatus.REVIEW:
-            return f"provider_consensus_low_confidence:{provider_count}:{confidence:.2f}"
-        return f"provider_consensus_mismatch:{provider_count}:{confidence:.2f}"
+        return f"provider_consensus_selected:{provider_count}:{confidence:.2f}"
 
     def _select_matrix_by_candidate_id(
         self,

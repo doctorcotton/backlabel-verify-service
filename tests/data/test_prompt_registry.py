@@ -1,4 +1,4 @@
-from backlabel_verify_service.data.prompt_registry import FilePromptRegistry
+from backlabel_verify_service.data.prompt_registry import FilePromptRegistry, build_manifest_digest
 
 
 def test_prompt_registry_builds_stable_manifest_and_expected_visibility_rules() -> None:
@@ -24,5 +24,26 @@ def test_prompt_registry_builds_stable_manifest_and_expected_visibility_rules() 
     assert registry.build_manifest(["field_locator"])[0].sha256 == manifest[1].sha256
     assert "expected text" not in locator_prompt.lower()
     assert "不要请求或猜测 expected text" in manager_prompt.lower()
-    assert "expected text" in referee_prompt.lower()
+    assert "expected text" not in referee_prompt.lower()
+    assert "不能纠正文字" in referee_prompt
     assert "不要根据常识补全文字" in ocr_prompt
+
+
+def test_build_manifest_digest_is_stable_for_same_prompts() -> None:
+    registry = FilePromptRegistry()
+    manifest = registry.build_manifest(
+        ["agent_manager", "field_locator", "field_referee", "provider_region_ocr"]
+    )
+
+    assert build_manifest_digest(manifest) == build_manifest_digest(manifest)
+    assert len(build_manifest_digest(manifest)) == 64
+
+
+def test_build_manifest_digest_changes_when_prompt_set_changes() -> None:
+    registry = FilePromptRegistry()
+    full_manifest = registry.build_manifest(
+        ["agent_manager", "field_locator", "field_referee", "provider_region_ocr"]
+    )
+    partial_manifest = registry.build_manifest(["field_locator"])
+
+    assert build_manifest_digest(full_manifest) != build_manifest_digest(partial_manifest)

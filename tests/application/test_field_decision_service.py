@@ -4,12 +4,13 @@ from backlabel_verify_service.application.field_decision_service import FieldDec
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     CandidateOcrMatrix,
+    FieldDecisionOutcome,
     LosslessCropResult,
     ProviderRegionOcrResult,
     RefereeDecision,
     RegionCandidate,
 )
-from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedField, VerificationStatus
+from backlabel_verify_service.domain.models import BoundingBox
 
 
 def _candidate(candidate_id: str = "cand-1") -> RegionCandidate:
@@ -53,16 +54,6 @@ def _provider(name: str, text: str, confidence: float = 0.95) -> ProviderRegionO
         normalized_text=text.replace(" ", "").lower(),
     )
 
-
-def _expected_field(*, expected_text: str = "净含量：600mL", threshold: float = 0.8) -> ExpectedField:
-    return ExpectedField(
-        field_key="net_content",
-        expected_text=expected_text,
-        comparison_rule=ComparisonRule.EXACT_MATCH,
-        review_confidence_threshold=threshold,
-    )
-
-
 class _StubRefereeGateway:
     def __init__(self, decision: RefereeDecision) -> None:
         self._decision = decision
@@ -83,7 +74,6 @@ async def test_field_decision_returns_review_when_all_providers_empty(field_plan
 
     outcome = await service.decide(
         field_plan=field_plan,
-        expected_field=_expected_field(),
         candidate_matrices=[
             _matrix(
                 provider_results=[
@@ -95,9 +85,9 @@ async def test_field_decision_returns_review_when_all_providers_empty(field_plan
         trace_id="trace-test",
     )
 
-    assert outcome.status == VerificationStatus.REVIEW
+    assert isinstance(outcome, FieldDecisionOutcome)
     assert outcome.decision_reason == "agent_no_usable_provider_text"
-    assert outcome.actual_text == ""
+    assert outcome.recognized_text == ""
 
 
 async def test_field_decision_passes_when_providers_agree(field_plan: AgentFieldPlan) -> None:
@@ -105,7 +95,6 @@ async def test_field_decision_passes_when_providers_agree(field_plan: AgentField
 
     outcome = await service.decide(
         field_plan=field_plan,
-        expected_field=_expected_field(),
         candidate_matrices=[
             _matrix(
                 provider_results=[
@@ -117,9 +106,8 @@ async def test_field_decision_passes_when_providers_agree(field_plan: AgentField
         trace_id="trace-test",
     )
 
-    assert outcome.status == VerificationStatus.PASS
-    assert outcome.actual_text == "净含量：600mL"
-    assert outcome.decision_reason.startswith("provider_consensus_matched")
+    assert outcome.recognized_text == "净含量：600mL"
+    assert outcome.decision_reason == "provider_consensus_selected:2:0.95"
 
 
 async def test_field_decision_fails_when_providers_agree_but_text_mismatches(field_plan: AgentFieldPlan) -> None:
@@ -127,7 +115,6 @@ async def test_field_decision_fails_when_providers_agree_but_text_mismatches(fie
 
     outcome = await service.decide(
         field_plan=field_plan,
-        expected_field=_expected_field(),
         candidate_matrices=[
             _matrix(
                 provider_results=[
@@ -139,8 +126,8 @@ async def test_field_decision_fails_when_providers_agree_but_text_mismatches(fie
         trace_id="trace-test",
     )
 
-    assert outcome.status == VerificationStatus.FAIL
-    assert outcome.decision_reason.startswith("provider_consensus_mismatch")
+    assert outcome.recognized_text == "净含量：500mL"
+    assert outcome.decision_reason == "provider_consensus_selected:2:0.95"
 
 
 async def test_field_decision_uses_referee_when_providers_disagree(field_plan: AgentFieldPlan) -> None:
@@ -158,7 +145,6 @@ async def test_field_decision_uses_referee_when_providers_disagree(field_plan: A
 
     outcome = await service.decide(
         field_plan=field_plan,
-        expected_field=_expected_field(),
         candidate_matrices=[
             _matrix(
                 provider_results=[
@@ -172,7 +158,69 @@ async def test_field_decision_uses_referee_when_providers_disagree(field_plan: A
 
     assert len(referee.calls) == 1
     assert referee.calls[0]["trace_id"] == "trace-test"
-    assert outcome.status == VerificationStatus.PASS
+    assert outcome.recognized_text == "净含量：600mL"
     assert outcome.decision_reason == "referee:provider_b_more_plausible"
     assert outcome.selected_provider_name == "vllm_b"
     assert outcome.disagreeing_providers == ["vllm_a"]
+
+
+async def test_field_decision_uses_referee_when_raw_text_differs_but_normalized_matches(field_plan: AgentFieldPlan) -> None:
+    referee = _StubRefereeGateway(
+        RefereeDecision(
+            final_text="净含量：600mL",
+            confidence=0.91,
+            rationale="kept_visible_spacing",
+            selected_candidate_id="cand-1",
+            selected_provider_name="vllm_a",
+            disagreeing_providers=["vllm_b"],
+        )
+    )
+    service = FieldDecisionService(referee_gateway=referee)
+
+    outcome = await service.decide(
+        field_plan=field_plan,
+        candidate_matrices=[
+            _matrix(
+                provider_results=[
+                    _provider("vllm_a", "净含量：600mL"),
+                    _provider("vllm_b", "净含量：600m L"),
+                ]
+            )
+        ],
+        trace_id="trace-test",
+    )
+
+    assert len(referee.calls) == 1
+    assert outcome.recognized_text == "净含量：600mL"
+    assert outcome.decision_reason == "referee:kept_visible_spacing"
+
+
+async def test_field_decision_skips_referee_when_providers_agree_on_raw_text(field_plan: AgentFieldPlan) -> None:
+    referee = _StubRefereeGateway(
+        RefereeDecision(
+            final_text="should-not-be-used",
+            confidence=0.0,
+            rationale="unused",
+            selected_candidate_id=None,
+            selected_provider_name=None,
+            disagreeing_providers=[],
+        )
+    )
+    service = FieldDecisionService(referee_gateway=referee)
+
+    outcome = await service.decide(
+        field_plan=field_plan,
+        candidate_matrices=[
+            _matrix(
+                provider_results=[
+                    _provider("vllm_a", "净含量：600mL"),
+                    _provider("vllm_b", "净含量：600mL"),
+                ]
+            )
+        ],
+        trace_id="trace-test",
+    )
+
+    assert referee.calls == []
+    assert outcome.recognized_text == "净含量：600mL"
+    assert outcome.decision_reason == "provider_consensus_selected:2:0.95"

@@ -13,7 +13,7 @@ from backlabel_verify_service.application.models import (
     RegionCandidate,
 )
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.domain.models import BoundingBox, ExpectedField, VerificationStatus
+from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.presentation.api import create_app
 
 
@@ -22,7 +22,6 @@ class StubFieldWorkflowRuntime:
         self,
         *,
         field_plan: AgentFieldPlan,
-        expected_field: ExpectedField,
         image_bytes: bytes,
         image_mime_type: str,
         trace_id: str,
@@ -71,18 +70,12 @@ class StubFieldWorkflowRuntime:
             ],
             decision=FieldDecisionOutcome(
                 field_key=field_plan.field_key,
-                expected_text="饮用水，白砂糖",
-                actual_text="饮用水，白砂糖",
+                recognized_text="饮用水，白砂唐",
                 confidence=0.96,
-                status=VerificationStatus.PASS,
-                matched_rule="exact_match",
-                decision_reason="provider_consensus_matched",
-                comparison_rule=expected_field.comparison_rule,
+                decision_reason="provider_consensus_selected:1:0.96",
                 selected_candidate_id=candidate.candidate_id,
                 selected_provider_name="vllm_a",
                 bounding_box=candidate.bounding_box,
-                ocr_raw_text="饮用水，白砂糖",
-                llm_corrected_text="饮用水，白砂糖",
                 provider_results=provider_results,
             ),
             manager_notes="agent-finished",
@@ -126,7 +119,6 @@ async def test_agent_verifications_endpoint_returns_verification_payload_and_new
                         {
                             "fieldKey": "ingredients",
                             "expectedText": "饮用水，白砂糖",
-                            "comparisonRule": "exact_match",
                             "required": True,
                             "reviewConfidenceThreshold": 0.6,
                         }
@@ -153,9 +145,28 @@ async def test_agent_verifications_endpoint_returns_verification_payload_and_new
         task_payload = task_response.json()
         assert task_payload["taskKind"] == "AGENT_VERIFICATION"
         assert task_payload["pipelineProfile"] == "agent_vlm_only"
-        assert task_payload["verification"]["status"] == "PASS"
-        assert task_payload["verification"]["items"][0]["actualText"] == "饮用水，白砂糖"
-        assert task_payload["verification"]["items"][0]["llmCorrectedText"] == "饮用水，白砂糖"
+        assert task_payload["verification"]["status"] == "FAIL"
+        assert task_payload["verification"]["items"][0]["matchedRule"] == "verbatim_match"
+        assert task_payload["verification"]["items"][0]["actualText"] == "饮用水，白砂唐"
+        assert task_payload["verification"]["items"][0]["recognizedText"] == "饮用水，白砂唐"
+        assert task_payload["verification"]["items"][0]["llmCorrectedText"] is None
+        assert task_payload["verification"]["items"][0]["mismatchLocation"]["boundingBox"] == {
+            "left": 16,
+            "top": 54,
+            "width": 180,
+            "height": 28,
+        }
+        assert task_payload["verification"]["items"][0]["mismatchLocation"]["diffSpans"] == [
+            {
+                "type": "replace",
+                "expectedText": "糖",
+                "actualText": "唐",
+                "expectedStart": 6,
+                "expectedEnd": 7,
+                "actualStart": 6,
+                "actualEnd": 7,
+            }
+        ]
 
         artifacts_response = await client.get(f"/api/v1/tasks/{payload['taskId']}/artifacts")
         assert artifacts_response.status_code == 200

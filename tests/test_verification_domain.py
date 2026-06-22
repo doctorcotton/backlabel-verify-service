@@ -30,6 +30,8 @@ def test_compare_extractions_returns_pass_for_exact_match() -> None:
     assert report.items[0].status == "PASS"
     assert report.items[0].diffs == []
     assert report.items[0].matched_rule == "exact_match"
+    assert report.items[0].recognized_text == "饮用水，白砂糖"
+    assert report.items[0].mismatch_location is None
 
 
 def test_normalize_text_handles_whitespace_and_full_width_punctuation() -> None:
@@ -61,6 +63,36 @@ def test_compare_extractions_returns_pass_after_normalization() -> None:
     assert report.items[0].decision_reason == "normalized_text_matched"
 
 
+def test_compare_extractions_verbatim_match_rejects_normalized_only_match() -> None:
+    expected_fields = [
+        ExpectedField(
+            field_key="ingredients",
+            expected_text="配料：白砂糖，食用盐",
+            comparison_rule=ComparisonRule.VERBATIM_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
+    extraction_items = [
+        CanonicalExtractionItem(
+            field_key="ingredients",
+            text=" 配料: 白砂糖, 食用盐 ",
+            confidence=0.99,
+            provider_name="mock-ocr",
+            pipeline_profile=PipelineProfile.OCR_ONLY,
+            evidence_bbox=BoundingBox(left=1, top=2, width=30, height=8),
+        )
+    ]
+
+    report = compare_extractions(expected_fields=expected_fields, extraction_items=extraction_items)
+
+    assert report.status == "FAIL"
+    assert report.items[0].status == "FAIL"
+    assert report.items[0].matched_rule == "verbatim_match"
+    assert report.items[0].recognized_text == " 配料: 白砂糖, 食用盐 "
+    assert report.items[0].mismatch_location is not None
+    assert report.items[0].mismatch_location.bounding_box == BoundingBox(left=1, top=2, width=30, height=8)
+
+
 def test_compare_extractions_returns_fail_for_single_character_difference() -> None:
     expected_fields = [
         ExpectedField(
@@ -85,8 +117,21 @@ def test_compare_extractions_returns_fail_for_single_character_difference() -> N
     assert report.status == "FAIL"
     assert report.summary.fail_count == 1
     assert report.items[0].status == "FAIL"
-    assert report.items[0].diffs == [{"type": "replace", "expected": "糖", "actual": "唐"}]
+    assert report.items[0].diffs == [
+        {
+            "type": "replace",
+            "expectedText": "糖",
+            "actualText": "唐",
+            "expectedStart": 6,
+            "expectedEnd": 7,
+            "actualStart": 6,
+            "actualEnd": 7,
+        }
+    ]
     assert report.items[0].decision_reason == "text_mismatch_with_high_confidence"
+    assert report.items[0].recognized_text == "饮用水，白砂唐"
+    assert report.items[0].mismatch_location is not None
+    assert report.items[0].mismatch_location.diff_spans == report.items[0].diffs
 
 
 def test_compare_extractions_returns_review_for_low_confidence_mismatch() -> None:
@@ -113,7 +158,17 @@ def test_compare_extractions_returns_review_for_low_confidence_mismatch() -> Non
     assert report.status == "REVIEW"
     assert report.summary.review_count == 1
     assert report.items[0].status == "REVIEW"
-    assert report.items[0].diffs == [{"type": "replace", "expected": "糖", "actual": "唐"}]
+    assert report.items[0].diffs == [
+        {
+            "type": "replace",
+            "expectedText": "糖",
+            "actualText": "唐",
+            "expectedStart": 6,
+            "expectedEnd": 7,
+            "actualStart": 6,
+            "actualEnd": 7,
+        }
+    ]
     assert report.items[0].decision_reason == "text_mismatch_but_low_confidence"
 
 
@@ -133,6 +188,8 @@ def test_compare_extractions_returns_fail_for_missing_field() -> None:
     assert report.items[0].status == "FAIL"
     assert report.items[0].matched_rule == "missing_as_fail"
     assert report.items[0].decision_reason == "expected_field_missing"
+    assert report.items[0].recognized_text == ""
+    assert report.items[0].mismatch_location is None
 
 
 def test_project_text_lines_selects_best_match_and_preserves_bbox() -> None:
@@ -260,3 +317,77 @@ def test_project_text_lines_does_not_match_barcode_field_to_non_digit_text() -> 
     )
 
     assert items == []
+
+
+def test_compare_extractions_reports_insert_diff_span() -> None:
+    expected_fields = [
+        ExpectedField(
+            field_key="code",
+            expected_text="abc",
+            comparison_rule=ComparisonRule.VERBATIM_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
+    extraction_items = [
+        CanonicalExtractionItem(
+            field_key="code",
+            text="abxc",
+            confidence=0.99,
+            provider_name="mock-ocr",
+            pipeline_profile=PipelineProfile.OCR_ONLY,
+            evidence_bbox=BoundingBox(left=1, top=2, width=10, height=8),
+        )
+    ]
+
+    report = compare_extractions(expected_fields=expected_fields, extraction_items=extraction_items)
+
+    assert report.items[0].diffs == [
+        {
+            "type": "insert",
+            "expectedText": "",
+            "actualText": "x",
+            "expectedStart": 2,
+            "expectedEnd": 2,
+            "actualStart": 2,
+            "actualEnd": 3,
+        }
+    ]
+    assert report.items[0].mismatch_location is not None
+    assert report.items[0].mismatch_location.diff_spans == report.items[0].diffs
+
+
+def test_compare_extractions_reports_delete_diff_span() -> None:
+    expected_fields = [
+        ExpectedField(
+            field_key="code",
+            expected_text="abc",
+            comparison_rule=ComparisonRule.VERBATIM_MATCH,
+            review_confidence_threshold=0.6,
+        )
+    ]
+    extraction_items = [
+        CanonicalExtractionItem(
+            field_key="code",
+            text="ac",
+            confidence=0.99,
+            provider_name="mock-ocr",
+            pipeline_profile=PipelineProfile.OCR_ONLY,
+            evidence_bbox=BoundingBox(left=1, top=2, width=10, height=8),
+        )
+    ]
+
+    report = compare_extractions(expected_fields=expected_fields, extraction_items=extraction_items)
+
+    assert report.items[0].diffs == [
+        {
+            "type": "delete",
+            "expectedText": "b",
+            "actualText": "",
+            "expectedStart": 1,
+            "expectedEnd": 2,
+            "actualStart": 1,
+            "actualEnd": 1,
+        }
+    ]
+    assert report.items[0].mismatch_location is not None
+    assert report.items[0].mismatch_location.diff_spans == report.items[0].diffs

@@ -16,8 +16,10 @@ from backlabel_verify_service.application.ports import (
     SourceDocumentPreprocessError,
     SourceDocumentPreprocessor,
 )
+from backlabel_verify_service.data.prompt_registry import build_manifest_digest
 from backlabel_verify_service.domain.models import (
     BoundingBox,
+    CanonicalExtractionItem,
     ComparisonRule,
     ExpectedField,
     ExpectedFieldInput,
@@ -32,7 +34,7 @@ from backlabel_verify_service.domain.models import (
     VerificationStatus,
     WorkflowStage,
 )
-from backlabel_verify_service.domain.verification import build_character_diffs
+from backlabel_verify_service.domain.verification import compare_extractions
 
 
 @dataclass(slots=True)
@@ -136,7 +138,13 @@ class AgentOrchestratorUseCase:
                     ensure_ascii=False,
                 ),
                 always_include=True,
-                summary={"promptCount": len(prompt_manifest)},
+                summary={
+                    "promptCount": len(prompt_manifest),
+                    "promptNames": [item.name for item in prompt_manifest],
+                    "promptVersions": {item.name: item.version for item in prompt_manifest},
+                    "promptSha256ByName": {item.name: item.sha256 for item in prompt_manifest},
+                    "manifestDigest": build_manifest_digest(prompt_manifest),
+                },
             )
         )
         stage_metrics.append(_stage_metric("agent_prompt_manifest", "prompt-registry", prompt_manifest_started_at))
@@ -150,7 +158,7 @@ class AgentOrchestratorUseCase:
             item.field_key: ExpectedField(
                 field_key=item.field_key,
                 expected_text=item.expected_text,
-                comparison_rule=item.comparison_rule if item.comparison_rule is not None else ComparisonRule.EXACT_MATCH,
+                comparison_rule=item.comparison_rule if item.comparison_rule is not None else ComparisonRule.VERBATIM_MATCH,
                 review_confidence_threshold=item.review_confidence_threshold,
             )
             for item in expected_fields
@@ -174,7 +182,6 @@ class AgentOrchestratorUseCase:
         for field_plan in field_plans:
             execution = await self._field_workflow_runtime.run_field(
                 field_plan=field_plan,
-                expected_field=resolved_expected_fields[field_plan.field_key],
                 image_bytes=prepared_source.file_bytes,
                 image_mime_type=prepared_source.content_type,
                 trace_id=trace_id,
@@ -337,8 +344,7 @@ class AgentOrchestratorUseCase:
                 content=json.dumps(
                     {
                         "fieldKey": execution.decision.field_key,
-                        "actualText": execution.decision.actual_text,
-                        "status": execution.decision.status.value,
+                        "recognizedText": execution.decision.recognized_text,
                         "decisionReason": execution.decision.decision_reason,
                         "selectedCandidateId": execution.decision.selected_candidate_id,
                         "selectedProviderName": execution.decision.selected_provider_name,
@@ -350,7 +356,7 @@ class AgentOrchestratorUseCase:
                 always_include=True,
                 summary={
                     "fieldKey": execution.decision.field_key,
-                    "status": execution.decision.status.value,
+                    "selectedProviderName": execution.decision.selected_provider_name,
                 },
             )
         )
@@ -383,7 +389,7 @@ class AgentOrchestratorUseCase:
             bbox = execution.decision.bounding_box or (execution.candidate_matrices[0].candidate.bounding_box if execution.candidate_matrices else None)
             resolved_bbox = bbox or self._empty_bbox()
             line = TranscriptLine(
-                text=execution.decision.actual_text,
+                text=execution.decision.recognized_text,
                 confidence=execution.decision.confidence,
                 provider_name=execution.decision.selected_provider_name or "field-referee",
                 bounding_box=resolved_bbox,
@@ -393,7 +399,7 @@ class AgentOrchestratorUseCase:
                 TranscriptBlock(
                     block_id=execution.field_plan.field_key,
                     page_number=1,
-                    text=execution.decision.actual_text,
+                    text=execution.decision.recognized_text,
                     provider_name=execution.decision.selected_provider_name or "field-referee",
                     confidence=execution.decision.confidence,
                     bounding_box=resolved_bbox,
@@ -424,47 +430,57 @@ class AgentOrchestratorUseCase:
         expected_fields: dict[str, ExpectedField],
         field_executions: list[FieldAgentExecution],
     ) -> VerificationResult:
-        items: list[FieldVerificationResult] = []
-        for execution in field_executions:
-            expected_field = expected_fields[execution.field_plan.field_key]
-            items.append(
-                FieldVerificationResult(
-                    field_key=execution.decision.field_key,
-                    expected_text=expected_field.expected_text,
-                    actual_text=execution.decision.actual_text,
-                    status=execution.decision.status,
-                    matched_rule=execution.decision.matched_rule,
-                    decision_reason=execution.decision.decision_reason,
-                    ocr_raw_text=execution.decision.ocr_raw_text,
-                    llm_corrected_text=execution.decision.llm_corrected_text,
-                    diffs=build_character_diffs(expected_field.expected_text, execution.decision.actual_text),
-                    evidence=VerificationEvidence(
-                        provider_name=execution.decision.selected_provider_name or "field-referee",
-                        confidence=execution.decision.confidence,
-                        pipeline_profile=PipelineProfile.AGENT_VLM_ONLY,
-                        source_stage="field_referee_decision",
-                        bounding_box=execution.decision.bounding_box,
-                    ),
-                )
+        extraction_items = [
+            CanonicalExtractionItem(
+                field_key=execution.decision.field_key,
+                text=execution.decision.recognized_text,
+                confidence=execution.decision.confidence,
+                provider_name=execution.decision.selected_provider_name or "field-referee",
+                pipeline_profile=PipelineProfile.AGENT_VLM_ONLY,
+                evidence_bbox=execution.decision.bounding_box,
+                source_stage="field_referee_decision",
+                ocr_raw_text=execution.decision.recognized_text,
             )
-        pass_count = sum(1 for item in items if item.status.value == "PASS")
-        fail_count = sum(1 for item in items if item.status.value == "FAIL")
-        review_count = sum(1 for item in items if item.status.value == "REVIEW")
-        if fail_count > 0:
-            overall_status = VerificationStatus.FAIL
-        elif review_count > 0:
-            overall_status = VerificationStatus.REVIEW
-        else:
-            overall_status = VerificationStatus.PASS
+            for execution in field_executions
+        ]
+        report = compare_extractions(
+            expected_fields=list(expected_fields.values()),
+            extraction_items=extraction_items,
+            pipeline_profile=PipelineProfile.AGENT_VLM_ONLY,
+        )
         return VerificationResult(
-            status=overall_status,
+            status=report.status,
             summary=VerificationSummary(
-                checked_field_count=len(items),
-                pass_count=pass_count,
-                fail_count=fail_count,
-                review_count=review_count,
+                checked_field_count=report.summary.checked_field_count,
+                pass_count=report.summary.pass_count,
+                fail_count=report.summary.fail_count,
+                review_count=report.summary.review_count,
             ),
-            items=items,
+            items=[
+                FieldVerificationResult(
+                    field_key=item.field_key,
+                    expected_text=item.expected_text,
+                    actual_text=item.actual_text,
+                    status=item.status,
+                    matched_rule=item.matched_rule,
+                    decision_reason=item.decision_reason,
+                    recognized_text=item.recognized_text,
+                    ocr_raw_text=item.ocr_raw_text,
+                    llm_corrected_text=None,
+                    diffs=item.diffs,
+                    mismatch_location=item.mismatch_location,
+                    evidence=VerificationEvidence(
+                        provider_name=item.evidence.provider_name,
+                        confidence=item.evidence.confidence,
+                        pipeline_profile=item.evidence.pipeline_profile,
+                        source_stage=item.evidence.source_stage,
+                        bounding_box=item.evidence.bounding_box,
+                    )
+                    if item.evidence is not None
+                    else None,
+                )
+                for item in report.items
+            ],
         )
 
     def _resolve_content_type(self, content_type: str | None) -> str:

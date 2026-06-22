@@ -606,9 +606,11 @@ class VerifyTranscriptionUseCase:
                     status=item.status,
                     matched_rule=item.matched_rule,
                     decision_reason=item.decision_reason,
+                    recognized_text=item.recognized_text,
                     ocr_raw_text=item.ocr_raw_text,
                     llm_corrected_text=item.llm_corrected_text,
                     diffs=item.diffs,
+                    mismatch_location=item.mismatch_location,
                     evidence=item.evidence,
                 )
                 for item in report.items
@@ -644,6 +646,8 @@ class VerifyTranscriptionUseCase:
     ) -> bool:
         if extracted_text == expected_field.expected_text:
             return True
+        if expected_field.comparison_rule == ComparisonRule.VERBATIM_MATCH:
+            return False
         return normalize_text(extracted_text) == normalize_text(expected_field.expected_text)
 
     def _build_recognized_lines(self, transcription_result: TranscriptionResult) -> list[RecognizedTextLine]:

@@ -218,6 +218,18 @@ cp .env.agents.example .env.agents.local
 
 这样可以把 `manager/referee` agent 的配置和 `vllm/kimi/qwen` OCR provider 的配置拆开管理，不和通用 `OPENAI_*` 混在一起。
 
+### agent_vlm_only 逐字识别评测
+
+```bash
+# stub eval（CI 默认，不依赖真实 VLM）
+uv run pytest tests/test_agent_vlm_verbatim_eval.py -k stub -q
+
+# live eval（本地 vLLM / agent 环境）
+RUN_LIVE_VLM=1 AGENT_MANAGER_API_KEY=你的key uv run pytest -m live_vlm tests/ -q -s
+```
+
+stub 套件验证 dataset schema、verification kernel 与聚合指标；live 套件使用真实 `agent_vlm_only` runtime 输出识别与核对报告，便于对比 prompt manifest digest。
+
 ## OCR / MinerU / 真实样本调试
 
 ### PaddleOCR

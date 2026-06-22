@@ -26,7 +26,7 @@ from backlabel_verify_service.application.ports import (
     RegionDetector,
     VisionModelClient,
 )
-from backlabel_verify_service.domain.models import BoundingBox, ExpectedField
+from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.domain.verification import normalize_text
 
 
@@ -69,11 +69,6 @@ class _RefereeToolOutput(BaseModel):
 
 class _ManagerAgentOutput(BaseModel):
     field_key: str = Field(alias="fieldKey")
-    final_text: str = Field(alias="finalText")
-    status: str
-    decision_reason: str = Field(alias="decisionReason")
-    selected_candidate_id: str | None = Field(default=None, alias="selectedCandidateId")
-    selected_provider_name: str | None = Field(default=None, alias="selectedProviderName")
     manager_notes: str | None = Field(default=None, alias="managerNotes")
 
 
@@ -162,7 +157,6 @@ class OpenAiAgentsRefereeGateway:
         self,
         *,
         field_plan: AgentFieldPlan,
-        expected_field: ExpectedField,
         candidate_matrices: list[CandidateOcrMatrix],
         trace_id: str,
     ) -> RefereeDecision:
@@ -183,9 +177,6 @@ class OpenAiAgentsRefereeGateway:
         )
         payload = {
             "fieldKey": field_plan.field_key,
-            "expectedText": expected_field.expected_text,
-            "comparisonRule": expected_field.comparison_rule.value,
-            "reviewConfidenceThreshold": expected_field.review_confidence_threshold,
             "candidates": [
                 {
                     "candidateId": matrix.candidate.candidate_id,
@@ -268,7 +259,6 @@ class OpenAiAgentsFieldWorkflowRuntime:
         self,
         *,
         field_plan: AgentFieldPlan,
-        expected_field: ExpectedField,
         image_bytes: bytes,
         image_mime_type: str,
         trace_id: str,
@@ -375,7 +365,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
 
         @function_tool
         async def referee_field(candidate_ids: list[str] | None = None) -> _RefereeToolOutput:
-            """对已识别候选做最终复合裁判，只有这里可以接触 expected text。"""
+            """对已识别候选做最终择优裁判，不接触 expected text。"""
 
             if not matrix_by_candidate_id:
                 await parallel_region_ocr([])
@@ -387,7 +377,6 @@ class OpenAiAgentsFieldWorkflowRuntime:
             referee_started_at = perf_counter()
             decision = await self._field_decision_service.decide(
                 field_plan=field_plan,
-                expected_field=expected_field,
                 candidate_matrices=selected_matrices,
                 trace_id=trace_id,
             )
@@ -402,7 +391,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
             )
             decision_holder["decision"] = decision
             return _RefereeToolOutput(
-                finalText=decision.actual_text,
+                finalText=decision.recognized_text,
                 confidence=decision.confidence,
                 rationale=decision.decision_reason,
                 selectedCandidateId=decision.selected_candidate_id,

@@ -8,7 +8,6 @@ from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
     BoundingBox,
-    ComparisonRule,
     ConsensusTranscriptionResult,
     ExpectedFieldInput,
     PipelineProfile,
@@ -16,7 +15,6 @@ from backlabel_verify_service.domain.models import (
     VerificationError,
     VerificationReport,
     VerificationResult,
-    VerificationStatus,
 )
 
 
@@ -258,18 +256,12 @@ class RefereeDecision:
 @dataclass(slots=True, frozen=True)
 class FieldDecisionOutcome:
     field_key: str
-    expected_text: str
-    actual_text: str
+    recognized_text: str
     confidence: float
-    status: VerificationStatus
-    matched_rule: str
     decision_reason: str
-    comparison_rule: ComparisonRule
     selected_candidate_id: str | None
     selected_provider_name: str | None
     bounding_box: BoundingBox | None
-    ocr_raw_text: str | None = None
-    llm_corrected_text: str | None = None
     disagreeing_providers: list[str] = field(default_factory=list)
     provider_results: list[ProviderRegionOcrResult] = field(default_factory=list)
 

@@ -24,6 +24,7 @@ class ConsensusStatus(StrEnum):
 
 class ComparisonRule(StrEnum):
     EXACT_MATCH = "exact_match"
+    VERBATIM_MATCH = "verbatim_match"
 
 
 @dataclass(slots=True)
@@ -112,6 +113,12 @@ class VerificationEvidence:
 
 
 @dataclass(slots=True)
+class VerificationMismatchLocation:
+    bounding_box: BoundingBox | None = None
+    diff_spans: list[dict[str, object]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class VerificationItem:
     field_key: str
     expected_text: str
@@ -119,9 +126,11 @@ class VerificationItem:
     status: VerificationStatus
     matched_rule: str
     decision_reason: str
+    recognized_text: str = ""
     ocr_raw_text: str | None = None
     llm_corrected_text: str | None = None
-    diffs: list[dict[str, str]] = field(default_factory=list)
+    diffs: list[dict[str, object]] = field(default_factory=list)
+    mismatch_location: VerificationMismatchLocation | None = None
     evidence: VerificationEvidence | None = None
 
 
@@ -208,9 +217,11 @@ class FieldVerificationResult:
     status: VerificationStatus
     matched_rule: str
     decision_reason: str
+    recognized_text: str = ""
     ocr_raw_text: str | None = None
     llm_corrected_text: str | None = None
-    diffs: list[dict[str, str]] = field(default_factory=list)
+    diffs: list[dict[str, object]] = field(default_factory=list)
+    mismatch_location: VerificationMismatchLocation | None = None
     evidence: VerificationEvidence | None = None
 
 

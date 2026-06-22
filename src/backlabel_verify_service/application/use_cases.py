@@ -894,6 +894,8 @@ class VerifyDocumentUseCase:
                     "status": item.status.value,
                     "matchedRule": item.matched_rule,
                     "decisionReason": item.decision_reason,
+                    "recognizedText": item.recognized_text,
+                    "diffs": item.diffs,
                 }
                 for item in verification_result.items
             ],

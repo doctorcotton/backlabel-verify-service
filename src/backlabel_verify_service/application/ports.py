@@ -184,7 +184,6 @@ class FieldWorkflowRuntime(Protocol):
         self,
         *,
         field_plan: AgentFieldPlan,
-        expected_field: ExpectedField,
         image_bytes: bytes,
         image_mime_type: str,
         trace_id: str,
@@ -197,7 +196,6 @@ class RefereeAgentGateway(Protocol):
         self,
         *,
         field_plan: AgentFieldPlan,
-        expected_field: ExpectedField,
         candidate_matrices: list[CandidateOcrMatrix],
         trace_id: str,
     ) -> RefereeDecision: ...

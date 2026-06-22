@@ -1,0 +1,112 @@
+[
+  {
+    "sampleId": "typo_fail",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/typo_fail.png",
+    "fieldKey": "ingredients",
+    "goldenVisibleText": "饮用水，白砂唐",
+    "expectedText": "饮用水，白砂糖",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 10, "top": 20, "width": 180, "height": 28},
+    "tags": ["typo", "shape_similar"]
+  },
+  {
+    "sampleId": "extra_char_fail",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/extra_char_fail.png",
+    "fieldKey": "net_content",
+    "goldenVisibleText": "净含量：600mLL",
+    "expectedText": "净含量：600mL",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 12, "top": 24, "width": 176, "height": 26},
+    "tags": ["extra_char"]
+  },
+  {
+    "sampleId": "missing_char_fail",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/missing_char_fail.png",
+    "fieldKey": "storage",
+    "goldenVisibleText": "请冷藏保",
+    "expectedText": "请冷藏保存",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 14, "top": 28, "width": 188, "height": 30},
+    "tags": ["missing_char"]
+  },
+  {
+    "sampleId": "wrong_symbol_fail",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/wrong_symbol_fail.png",
+    "fieldKey": "spec",
+    "goldenVisibleText": "规格(500mL]",
+    "expectedText": "规格(500mL)",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 18, "top": 32, "width": 170, "height": 24},
+    "tags": ["wrong_symbol"]
+  },
+  {
+    "sampleId": "newline_fail",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/newline_fail.png",
+    "fieldKey": "promo_copy",
+    "goldenVisibleText": "扫码领券\n第二瓶半价",
+    "expectedText": "扫码领券第二瓶半价",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 20, "top": 36, "width": 210, "height": 42},
+    "tags": ["newline_error"]
+  },
+  {
+    "sampleId": "provider_dispute_fail",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/provider_dispute_fail.png",
+    "fieldKey": "ingredients",
+    "goldenVisibleText": "饮用水，白砂唐",
+    "expectedText": "饮用水，白砂糖",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 22, "top": 40, "width": 182, "height": 28},
+    "tags": ["multi_provider_disagreement", "typo"]
+  },
+  {
+    "sampleId": "blurry_review",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/blurry_review.png",
+    "fieldKey": "shelf_life",
+    "goldenVisibleText": "保质期：12个月",
+    "expectedText": "保质期：18个月",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "REVIEW",
+    "goldenBoundingBox": {"left": 24, "top": 44, "width": 168, "height": 24},
+    "tags": ["blurry", "review"]
+  },
+  {
+    "sampleId": "real_ingredients_pass",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/real_backlabel.png",
+    "fieldKey": "ingredients",
+    "goldenVisibleText": "配料：水、白砂糖、食用葡萄糖、青柠檬浓缩汁、维生素B6、烟酰胺、食\n用盐、氯化钾、葡萄糖酸锌、柠檬酸、柠檬酸钠、冰醋酸、三氯蔗糖、食用",
+    "expectedText": "配料：水、白砂糖、食用葡萄糖、青柠檬浓缩汁、维生素B6、烟酰胺、食\n用盐、氯化钾、葡萄糖酸锌、柠檬酸、柠檬酸钠、冰醋酸、三氯蔗糖、食用",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "PASS",
+    "goldenBoundingBox": {"left": 26, "top": 48, "width": 240, "height": 80},
+    "tags": ["real_fixture", "pass"]
+  },
+  {
+    "sampleId": "real_nutrition_pass",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/real_backlabel.png",
+    "fieldKey": "nutrition_main_table",
+    "goldenVisibleText": "项目 每100mL NRV%\n能量 80kJ 1%\n蛋白质 0g 0%\n脂肪 0g 0%\n——饱和脂肪 0g 0%\n碳水化合物 0g 0%",
+    "expectedText": "项目 每100mL NRV%\n能量 80kJ 1%\n蛋白质 0g 0%\n脂肪 0g 0%\n——饱和脂肪 0g 0%\n碳水化合物 0g 0%",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "PASS",
+    "goldenBoundingBox": {"left": 28, "top": 120, "width": 220, "height": 96},
+    "tags": ["real_fixture", "pass", "nutrition_table"]
+  },
+  {
+    "sampleId": "real_promo_pass",
+    "imagePath": "tests/datasets/agent_vlm_verbatim/samples/real_backlabel.png",
+    "fieldKey": "promo_copy",
+    "goldenVisibleText": "购买标有“扫码领4\n元红包”的600mL 外\n星人电解质水，微信扫描盖内二维码将有机会获得“4元/2元/1\n元/0.3元红包券”。扫码后页面显示红包券金额即为中奖，领\n券后购买第二瓶(同活动)，24小时内扫第二瓶盖内码红包到账\n；扫码后页面显示“感谢品尝”，则未中奖；中奖领券后需在\n24小时内兑换，逾期视为自动放弃。活动期间，每个瓶盖仅\n可扫码一次。活动时间：自20\n25年10月15日至2026年12月31日\n。本次活动总数量2.7亿瓶，综合\n中奖率为20%。奖品具体兑换规则\n扫码进入活动详情页了解，活动\n咨询电话400-818-0032\n*本活动设置4元/2元/1元/0.3元红\n包券，4元为最高奖额。",
+    "expectedText": "购买标有“扫码领4\n元红包”的600mL 外\n星人电解质水，微信扫描盖内二维码将有机会获得“4元/2元/1\n元/0.3元红包券”。扫码后页面显示红包券金额即为中奖，领\n券后购买第二瓶(同活动)，24小时内扫第二瓶盖内码红包到账\n；扫码后页面显示“感谢品尝”，则未中奖；中奖领券后需在\n24小时内兑换，逾期视为自动放弃。活动期间，每个瓶盖仅\n可扫码一次。活动时间：自20\n25年10月15日至2026年12月31日\n。本次活动总数量2.7亿瓶，综合\n中奖率为20%。奖品具体兑换规则\n扫码进入活动详情页了解，活动\n咨询电话400-818-0032\n*本活动设置4元/2元/1元/0.3元红\n包券，4元为最高奖额。",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "PASS",
+    "goldenBoundingBox": {"left": 30, "top": 220, "width": 260, "height": 140},
+    "tags": ["real_fixture", "pass", "long_copy"]
+  }
+]

@@ -8,7 +8,7 @@ from backlabel_verify_service.application.models import (
     RegionCandidate,
 )
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedField, ExpectedFieldInput, VerificationStatus
+from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedFieldInput, VerificationStatus
 
 
 class StubFieldWorkflowRuntime:
@@ -20,7 +20,6 @@ class StubFieldWorkflowRuntime:
         self,
         *,
         field_plan: AgentFieldPlan,
-        expected_field: ExpectedField,
         image_bytes: bytes,
         image_mime_type: str,
         trace_id: str,
@@ -29,7 +28,6 @@ class StubFieldWorkflowRuntime:
         self.calls.append(
             {
                 "field_plan": field_plan,
-                "expected_field": expected_field,
                 "image_bytes": image_bytes,
                 "image_mime_type": image_mime_type,
                 "trace_id": trace_id,
@@ -68,18 +66,12 @@ class StubFieldWorkflowRuntime:
         ]
         decision = FieldDecisionOutcome(
             field_key=field_plan.field_key,
-            expected_text=expected_field.expected_text,
-            actual_text="饮用水，白砂糖" if not self.review_mode else "饮用水，白砂唐",
+            recognized_text="饮用水，白砂糖" if not self.review_mode else "饮用水，白砂唐",
             confidence=0.96 if not self.review_mode else 0.42,
-            status=VerificationStatus.PASS if not self.review_mode else VerificationStatus.REVIEW,
-            matched_rule=expected_field.comparison_rule.value,
             decision_reason="provider_consensus_matched" if not self.review_mode else "referee:provider_conflict",
-            comparison_rule=expected_field.comparison_rule,
             selected_candidate_id=candidate.candidate_id,
             selected_provider_name="vllm_a",
             bounding_box=candidate.bounding_box,
-            ocr_raw_text="饮用水，白砂糖" if not self.review_mode else "饮用水，白砂唐",
-            llm_corrected_text="饮用水，白砂糖" if not self.review_mode else "饮用水，白砂唐",
             disagreeing_providers=[] if not self.review_mode else ["vllm_b"],
             provider_results=provider_results,
         )
@@ -136,7 +128,7 @@ async def test_agent_verification_task_uses_field_workflow_runtime_and_never_lea
             ExpectedFieldInput(
                 field_key="ingredients",
                 expected_text="饮用水，白砂糖",
-                comparison_rule=ComparisonRule.EXACT_MATCH,
+                comparison_rule=ComparisonRule.VERBATIM_MATCH,
                 required=True,
                 review_confidence_threshold=0.6,
             )
@@ -150,10 +142,13 @@ async def test_agent_verification_task_uses_field_workflow_runtime_and_never_lea
     assert finished_task is not None
     assert finished_task.status == "SUCCEEDED"
     assert runtime.calls
+    assert "expected_field" not in runtime.calls[0]
     assert hasattr(runtime.calls[0]["field_plan"], "expected_text") is False
     assert finished_task.verification is not None
     assert finished_task.verification.items[0].status == "PASS"
     assert finished_task.verification.items[0].actual_text == "饮用水，白砂糖"
+    assert finished_task.verification.items[0].recognized_text == "饮用水，白砂糖"
+    assert finished_task.verification.items[0].mismatch_location is None
 
 
 async def test_agent_verification_task_marks_review_when_runtime_returns_review() -> None:
@@ -168,7 +163,7 @@ async def test_agent_verification_task_marks_review_when_runtime_returns_review(
             ExpectedFieldInput(
                 field_key="ingredients",
                 expected_text="饮用水，白砂糖",
-                comparison_rule=ComparisonRule.EXACT_MATCH,
+                comparison_rule=ComparisonRule.VERBATIM_MATCH,
                 required=True,
                 review_confidence_threshold=0.6,
             )
@@ -183,4 +178,6 @@ async def test_agent_verification_task_marks_review_when_runtime_returns_review(
     assert finished_task.status == "SUCCEEDED"
     assert finished_task.verification is not None
     assert finished_task.verification.items[0].status == "REVIEW"
-    assert "referee" in finished_task.verification.items[0].decision_reason
+    assert finished_task.verification.items[0].decision_reason == "text_mismatch_but_low_confidence"
+    assert finished_task.verification.items[0].recognized_text == "饮用水，白砂唐"
+    assert finished_task.verification.items[0].mismatch_location is not None
