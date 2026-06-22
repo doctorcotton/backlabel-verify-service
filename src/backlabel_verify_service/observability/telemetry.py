@@ -135,6 +135,8 @@ class InMemoryTelemetryRecorder:
         stage_name: str,
         status: str,
         duration_ms: float,
+        block_id: str | None = None,
+        round_index: int | None = None,
     ) -> None:
         payload = {
             "trace_id": trace_id,
@@ -144,6 +146,8 @@ class InMemoryTelemetryRecorder:
             "stage_name": stage_name,
             "status": status,
             "duration_ms": duration_ms,
+            "block_id": block_id,
+            "round_index": round_index,
         }
         self.provider_stage_metrics.append(payload)
         self._registry.observe_histogram(

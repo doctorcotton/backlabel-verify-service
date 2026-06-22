@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+from backlabel_verify_service.application.agent_verification_use_cases import AgentOrchestratorUseCase
+from backlabel_verify_service.application.field_decision_service import FieldDecisionService
+from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
 from backlabel_verify_service.application.pipeline_registry import PipelineRegistry
 from backlabel_verify_service.application.ports import (
     BlockCropper,
+    ConsensusBlockSegmenter,
     ExpectedFieldProvider,
+    FieldWorkflowRuntime,
+    LosslessRegionCropper,
     OcrProvider,
+    RegionDetector,
     StructuredDocumentParser,
     SourceDocumentPreprocessor,
     TextPostProcessor,
+    VisionModelClient,
 )
+from backlabel_verify_service.application.consensus_use_cases import ConsensusTranscribeDocumentUseCase
 from backlabel_verify_service.application.transcription_use_cases import (
     TranscribeDocumentUseCase,
     VerifyTranscriptionUseCase,
@@ -16,14 +27,23 @@ from backlabel_verify_service.application.transcription_use_cases import (
 from backlabel_verify_service.application.repository import InMemoryTaskRepository
 from backlabel_verify_service.application.use_cases import VerifyDocumentUseCase
 from backlabel_verify_service.data.adaptive_block_ocr_provider import AdaptiveBlockOcrProvider
+from backlabel_verify_service.data.agent_env_loader import AgentEnvLoader
+from backlabel_verify_service.data.agent_provider_registry import AgentOcrProviderRegistry
 from backlabel_verify_service.data.artifact_store import InMemoryArtifactContentStore, InMemoryArtifactIndexRepository
 from backlabel_verify_service.data.block_cropper import PillowBlockCropper
+from backlabel_verify_service.data.consensus_judge import ConsensusJudge
+from backlabel_verify_service.data.consensus_provider_registry import ConsensusVisionProviderRegistry
 from backlabel_verify_service.data.expected_field_provider import MockExpectedFieldProvider
+from backlabel_verify_service.data.heuristic_label_block_segmenter import HeuristicLabelBlockSegmenter
 from backlabel_verify_service.data.job_dispatcher import InMemoryJobDispatcher
 from backlabel_verify_service.data.layout_aware_ocr_provider import LayoutAwareOcrProvider
 from backlabel_verify_service.data.mineru_structured_document_parser import MineruStructuredDocumentParser
+from backlabel_verify_service.data.lossless_region_cropper import PillowLosslessRegionCropper
+from backlabel_verify_service.data.openai_agent_tools import OpenAiRegionDetector
+from backlabel_verify_service.data.openai_agents_runtime import AgentRuntimeFactory
 from backlabel_verify_service.data.paddle_ocr_provider import PaddleOcrProvider
 from backlabel_verify_service.data.pipeline_runners import MockVlmOnlyRunner, PaddleOcrOnlyRunner, PaddleOcrThenLlmRunner
+from backlabel_verify_service.data.prompt_registry import FilePromptRegistry
 from backlabel_verify_service.data.source_document_preprocessor import ResvgSourceDocumentPreprocessor
 from backlabel_verify_service.data.svg_contract_ocr_provider import SvgContractAwareOcrProvider
 from backlabel_verify_service.data.text_post_processors import MockTextPostProcessor
@@ -39,7 +59,14 @@ def build_default_verify_use_case(
     structured_document_parser: StructuredDocumentParser | None = None,
     block_cropper: BlockCropper | None = None,
     text_post_processor: TextPostProcessor | None = None,
+    consensus_vision_clients: list[VisionModelClient] | None = None,
+    consensus_block_segmenter: ConsensusBlockSegmenter | None = None,
+    consensus_judge: ConsensusJudge | None = None,
+    region_detector: RegionDetector | None = None,
+    lossless_region_cropper: LosslessRegionCropper | None = None,
+    field_workflow_runtime: FieldWorkflowRuntime | None = None,
 ) -> VerifyDocumentUseCase:
+    AgentEnvLoader(repo_root=Path.cwd()).load()
     repository = InMemoryTaskRepository()
     artifact_index_repository = InMemoryArtifactIndexRepository()
     artifact_content_store = InMemoryArtifactContentStore()
@@ -67,6 +94,22 @@ def build_default_verify_use_case(
     resolved_structured_document_parser = structured_document_parser or MineruStructuredDocumentParser()
     resolved_block_cropper = block_cropper or PillowBlockCropper()
     resolved_text_post_processor = text_post_processor or MockTextPostProcessor()
+    resolved_lossless_region_cropper = lossless_region_cropper or PillowLosslessRegionCropper()
+    prompt_registry = FilePromptRegistry()
+    resolved_region_detector = region_detector or OpenAiRegionDetector(
+        system_prompt=prompt_registry.render("field_locator")
+    )
+    agent_runtime_factory = AgentRuntimeFactory(prompt_registry=prompt_registry)
+    provider_fanout_service = ProviderFanoutService()
+    referee_gateway = agent_runtime_factory.build_referee_gateway()
+    field_decision_service = FieldDecisionService(referee_gateway=referee_gateway)
+    resolved_field_workflow_runtime = field_workflow_runtime or agent_runtime_factory.build_field_workflow_runtime(
+        region_detector=resolved_region_detector,
+        lossless_region_cropper=resolved_lossless_region_cropper,
+        providers=AgentOcrProviderRegistry().list_clients(),
+        provider_fanout_service=provider_fanout_service,
+        field_decision_service=field_decision_service,
+    )
     transcribe_document_use_case = TranscribeDocumentUseCase(
         source_document_preprocessor=resolved_source_document_preprocessor,
         ocr_provider=resolved_ocr_provider,
@@ -76,6 +119,19 @@ def build_default_verify_use_case(
     )
     verify_transcription_use_case = VerifyTranscriptionUseCase(
         text_post_processor=resolved_text_post_processor,
+    )
+    consensus_transcribe_document_use_case = ConsensusTranscribeDocumentUseCase(
+        source_document_preprocessor=resolved_source_document_preprocessor,
+        ocr_provider=resolved_ocr_provider,
+        block_segmenter=consensus_block_segmenter or HeuristicLabelBlockSegmenter(),
+        vision_clients=(consensus_vision_clients or ConsensusVisionProviderRegistry().list_clients()),
+        consensus_judge=consensus_judge or ConsensusJudge(),
+        provider_fanout_service=provider_fanout_service,
+    )
+    agent_verify_document_use_case = AgentOrchestratorUseCase(
+        source_document_preprocessor=resolved_source_document_preprocessor,
+        prompt_registry=prompt_registry,
+        field_workflow_runtime=resolved_field_workflow_runtime,
     )
     use_case = VerifyDocumentUseCase(
         task_repository=repository,
@@ -104,6 +160,8 @@ def build_default_verify_use_case(
         telemetry_recorder=telemetry_recorder,
         transcribe_document_use_case=transcribe_document_use_case,
         verify_transcription_use_case=verify_transcription_use_case,
+        consensus_transcribe_document_use_case=consensus_transcribe_document_use_case,
+        agent_verify_document_use_case=agent_verify_document_use_case,
     )
     job_dispatcher.bind_handler(use_case.run)
     return use_case

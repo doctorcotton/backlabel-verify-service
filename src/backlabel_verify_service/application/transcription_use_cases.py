@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -38,7 +39,7 @@ from backlabel_verify_service.domain.models import (
     VerificationSummary,
     WorkflowStage,
 )
-from backlabel_verify_service.domain.verification import compare_extractions, project_text_lines_to_extractions
+from backlabel_verify_service.domain.verification import compare_extractions, normalize_text, project_text_lines_to_extractions
 
 _BLOCK_TEXT_CONFIDENCE_THRESHOLD = 0.85
 
@@ -519,18 +520,42 @@ class VerifyTranscriptionUseCase:
             )
         ]
         if self._text_post_processor is not None and pipeline_context is not None:
-            rewritten_items = []
-            for item in extraction_items:
-                processed = await self._text_post_processor.process(
-                    field_key=item.field_key,
-                    ocr_text=item.ocr_raw_text or item.text,
-                    ocr_confidence=item.confidence,
-                    evidence_bbox=item.evidence_bbox,
-                    context=pipeline_context,
-                    recognized_lines=recognized_lines,
+            expected_field_map = {
+                field.field_key: field
+                for field in resolved_expected_fields
+            }
+            rewritten_items = list(extraction_items)
+            rewrite_started_at = perf_counter()
+            rewritten_field_count = 0
+            rewrite_indexes: list[int] = []
+            rewrite_coroutines: list[object] = []
+            for index, item in enumerate(extraction_items):
+                expected_field = expected_field_map.get(item.field_key)
+                if expected_field is not None and self._already_matches_expected(
+                    expected_field=expected_field,
+                    extracted_text=item.text,
+                ):
+                    # OCR 已经命中时直接保留，避免额外耗时和回归风险。
+                    continue
+
+                rewrite_indexes.append(index)
+                rewrite_coroutines.append(
+                    self._text_post_processor.process(
+                        field_key=item.field_key,
+                        ocr_text=item.ocr_raw_text or item.text,
+                        ocr_confidence=item.confidence,
+                        evidence_bbox=item.evidence_bbox,
+                        context=pipeline_context,
+                        recognized_lines=recognized_lines,
+                    )
                 )
-                rewritten_items.append(
-                    replace(
+                rewritten_field_count += 1
+
+            if rewrite_coroutines:
+                processed_results = await asyncio.gather(*rewrite_coroutines)
+                for index, processed in zip(rewrite_indexes, processed_results):
+                    item = extraction_items[index]
+                    rewritten_items[index] = replace(
                         item,
                         text=processed.text,
                         confidence=processed.confidence,
@@ -538,25 +563,31 @@ class VerifyTranscriptionUseCase:
                         source_stage=WorkflowStage.REWRITE_OR_RECOVER.value,
                         llm_corrected_text=processed.text,
                     )
-                )
             extraction_items = rewritten_items
-            stage_artifacts.append(
-                StageArtifact(
-                    stage_name=WorkflowStage.REWRITE_OR_RECOVER.value,
-                    provider_name=self._text_post_processor.provider_name,
-                    content_type="application/json",
-                    content=json.dumps({"rewrittenFieldCount": len(extraction_items)}, ensure_ascii=False),
-                    always_include=True,
+            if rewritten_field_count > 0:
+                stage_artifacts.append(
+                    StageArtifact(
+                        stage_name=WorkflowStage.REWRITE_OR_RECOVER.value,
+                        provider_name=self._text_post_processor.provider_name,
+                        content_type="application/json",
+                        content=json.dumps(
+                            {
+                                "rewrittenFieldCount": rewritten_field_count,
+                                "skippedFieldCount": len(extraction_items) - rewritten_field_count,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        always_include=True,
+                    )
                 )
-            )
-            stage_metrics.append(
-                StageMetric(
-                    stage_name=WorkflowStage.REWRITE_OR_RECOVER.value,
-                    provider_name=self._text_post_processor.provider_name,
-                    status="succeeded",
-                    duration_ms=0.0,
+                stage_metrics.append(
+                    StageMetric(
+                        stage_name=WorkflowStage.REWRITE_OR_RECOVER.value,
+                        provider_name=self._text_post_processor.provider_name,
+                        status="succeeded",
+                        duration_ms=(perf_counter() - rewrite_started_at) * 1000,
+                    )
                 )
-            )
 
         build_view_started_at = perf_counter()
         report = compare_extractions(
@@ -604,6 +635,16 @@ class VerifyTranscriptionUseCase:
             stage_artifacts=stage_artifacts,
             stage_metrics=stage_metrics,
         )
+
+    def _already_matches_expected(
+        self,
+        *,
+        expected_field: ExpectedField,
+        extracted_text: str,
+    ) -> bool:
+        if extracted_text == expected_field.expected_text:
+            return True
+        return normalize_text(extracted_text) == normalize_text(expected_field.expected_text)
 
     def _build_recognized_lines(self, transcription_result: TranscriptionResult) -> list[RecognizedTextLine]:
         lines: list[RecognizedTextLine] = []

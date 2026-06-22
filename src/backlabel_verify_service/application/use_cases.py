@@ -7,6 +7,8 @@ from uuid import uuid4
 
 from backlabel_verify_service.application.models import ParsedDocument
 from backlabel_verify_service.application.models import TaskKind, TaskStatus, VerificationTask
+from backlabel_verify_service.application.agent_verification_use_cases import AgentVerificationExecutionResult, AgentVerifyDocumentUseCase
+from backlabel_verify_service.application.consensus_use_cases import ConsensusTranscribeDocumentUseCase
 from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineNotSupportedError, PipelineRegistry
 from backlabel_verify_service.application.ports import (
     ArtifactContentStore,
@@ -66,6 +68,8 @@ class VerifyDocumentUseCase:
         telemetry_recorder: TelemetryRecorder,
         transcribe_document_use_case: TranscribeDocumentUseCase | None = None,
         verify_transcription_use_case: VerifyTranscriptionUseCase | None = None,
+        consensus_transcribe_document_use_case: ConsensusTranscribeDocumentUseCase | None = None,
+        agent_verify_document_use_case: AgentVerifyDocumentUseCase | None = None,
     ) -> None:
         self._task_repository = task_repository
         self._expected_field_provider = expected_field_provider
@@ -78,6 +82,8 @@ class VerifyDocumentUseCase:
         self.telemetry_recorder = telemetry_recorder
         self._transcribe_document_use_case = transcribe_document_use_case
         self._verify_transcription_use_case = verify_transcription_use_case
+        self._consensus_transcribe_document_use_case = consensus_transcribe_document_use_case
+        self._agent_verify_document_use_case = agent_verify_document_use_case
 
     async def submit(
         self,
@@ -172,6 +178,79 @@ class VerifyDocumentUseCase:
             debug=debug,
             status=TaskStatus.PENDING,
             task_kind=TaskKind.VERIFICATION,
+            expected_fields_input=list(expected_fields),
+        )
+        await self._task_repository.save_task(task)
+        task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
+        task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+        await self._task_repository.update_task(task)
+        self.telemetry_recorder.record_event(
+            "task_submitted",
+            task_id=task.task_id,
+            trace_id=task.trace_id,
+            pipeline_profile=task.pipeline_profile.value,
+            task_kind=task.task_kind.value,
+        )
+        await self._queue_task(task)
+        return task
+
+    async def submit_consensus_transcription(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        document_id: str | None,
+        template_id: str | None,
+        debug: bool,
+    ) -> VerificationTask:
+        task = VerificationTask(
+            task_id=f"task_{uuid4().hex}",
+            trace_id=f"trace_{uuid4().hex}",
+            document_id=document_id,
+            pipeline_profile=PipelineProfile.OCR_ONLY,
+            filename=filename,
+            content_type=content_type,
+            template_id=template_id,
+            debug=debug,
+            status=TaskStatus.PENDING,
+            task_kind=TaskKind.CONSENSUS_TRANSCRIPTION,
+        )
+        await self._task_repository.save_task(task)
+        task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
+        task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+        await self._task_repository.update_task(task)
+        self.telemetry_recorder.record_event(
+            "task_submitted",
+            task_id=task.task_id,
+            trace_id=task.trace_id,
+            pipeline_profile=task.pipeline_profile.value,
+            task_kind=task.task_kind.value,
+        )
+        await self._queue_task(task)
+        return task
+
+    async def submit_agent_verification(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        expected_fields: list[ExpectedFieldInput],
+        document_id: str | None,
+        debug: bool,
+    ) -> VerificationTask:
+        task = VerificationTask(
+            task_id=f"task_{uuid4().hex}",
+            trace_id=f"trace_{uuid4().hex}",
+            document_id=document_id,
+            pipeline_profile=PipelineProfile.AGENT_VLM_ONLY,
+            filename=filename,
+            content_type=content_type,
+            template_id=None,
+            debug=debug,
+            status=TaskStatus.PENDING,
+            task_kind=TaskKind.AGENT_VERIFICATION,
             expected_fields_input=list(expected_fields),
         )
         await self._task_repository.save_task(task)
@@ -362,6 +441,49 @@ class VerifyDocumentUseCase:
         task.artifacts = report.artifacts
 
     async def _run_modern_task(self, task: VerificationTask) -> None:
+        if task.task_kind == TaskKind.AGENT_VERIFICATION:
+            if self._agent_verify_document_use_case is None:
+                raise RuntimeError("agent verify document use case is not configured")
+            source_file_bytes = await self._load_source_file(task)
+            agent_execution = await self._agent_verify_document_use_case.execute(
+                filename=task.filename,
+                content_type=task.content_type,
+                source_file_bytes=source_file_bytes,
+                expected_fields=task.expected_fields_input,
+                document_id=task.document_id,
+                debug=task.debug,
+                trace_id=task.trace_id,
+            )
+            await self._persist_agent_verification_result(task, agent_execution)
+            return
+        if task.task_kind == TaskKind.CONSENSUS_TRANSCRIPTION:
+            if self._consensus_transcribe_document_use_case is None:
+                raise RuntimeError("consensus transcribe document use case is not configured")
+            source_file_bytes = await self._load_source_file(task)
+            consensus_execution = await self._consensus_transcribe_document_use_case.execute(
+                filename=task.filename,
+                content_type=task.content_type,
+                source_file_bytes=source_file_bytes,
+                document_id=task.document_id,
+                template_id=task.template_id,
+                debug=task.debug,
+            )
+            await self._persist_pipeline_result(
+                task,
+                consensus_execution.stage_artifacts,
+                consensus_execution.stage_metrics,
+                consensus_execution.provider_events,
+            )
+            task.consensus_transcription = consensus_execution.consensus_transcription_result
+            await self._save_artifact(
+                task=task,
+                stage_name="consensus_result",
+                provider_name="consensus-react",
+                content_type="application/json",
+                content=json.dumps(self._serialize_consensus_result(task.consensus_transcription), ensure_ascii=False),
+            )
+            task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+            return
         if self._transcribe_document_use_case is None:
             raise RuntimeError("transcribe document use case is not configured")
         source_file_bytes = await self._load_source_file(task)
@@ -417,6 +539,28 @@ class VerifyDocumentUseCase:
                 content_type="application/json",
                 content=json.dumps(self._serialize_verification_result(task.verification), ensure_ascii=False),
             )
+        task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+
+    async def _persist_agent_verification_result(
+        self,
+        task: VerificationTask,
+        execution: AgentVerificationExecutionResult,
+    ) -> None:
+        await self._persist_pipeline_result(
+            task,
+            execution.stage_artifacts,
+            execution.stage_metrics,
+            execution.provider_events,
+        )
+        task.transcription = execution.transcription_result
+        task.verification = execution.verification_result
+        await self._save_artifact(
+            task=task,
+            stage_name="verification_result",
+            provider_name="verification-kernel-v2",
+            content_type="application/json",
+            content=json.dumps(self._serialize_verification_result(task.verification), ensure_ascii=False),
+        )
         task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
 
     async def _queue_task(self, task: VerificationTask) -> None:
@@ -593,6 +737,8 @@ class VerifyDocumentUseCase:
                 stage_name=metric.stage_name,
                 status=metric.status,
                 duration_ms=metric.duration_ms,
+                block_id=getattr(metric, "block_id", None),
+                round_index=getattr(metric, "round_index", None),
             )
 
         for artifact in stage_artifacts:
@@ -750,5 +896,56 @@ class VerifyDocumentUseCase:
                     "decisionReason": item.decision_reason,
                 }
                 for item in verification_result.items
+            ],
+        }
+
+    def _serialize_consensus_result(self, consensus_result) -> dict[str, object]:
+        return {
+            "summary": {
+                "totalBlockCount": consensus_result.summary.total_block_count,
+                "agreedBlockCount": consensus_result.summary.agreed_block_count,
+                "reviewBlockCount": consensus_result.summary.review_block_count,
+                "providerNames": consensus_result.summary.provider_names,
+            },
+            "fullText": consensus_result.full_text,
+            "blocks": [
+                {
+                    "blockId": block.block_id,
+                    "blockType": block.block_type,
+                    "bbox": {
+                        "left": block.bounding_box.left,
+                        "top": block.bounding_box.top,
+                        "width": block.bounding_box.width,
+                        "height": block.bounding_box.height,
+                    },
+                    "finalText": block.final_text,
+                    "consensusStatus": block.consensus_status.value,
+                    "recheckCount": block.recheck_count,
+                    "candidates": [
+                        {
+                            "providerName": candidate.provider_name,
+                            "round": candidate.round_index,
+                            "text": candidate.text,
+                            "confidence": candidate.confidence,
+                            "normalizedText": candidate.normalized_text,
+                        }
+                        for candidate in block.candidates
+                    ],
+                }
+                for block in consensus_result.blocks
+            ],
+            "reviewItems": [
+                {
+                    "blockId": item.block_id,
+                    "reason": item.reason,
+                    "focusBbox": {
+                        "left": item.focus_bounding_box.left,
+                        "top": item.focus_bounding_box.top,
+                        "width": item.focus_bounding_box.width,
+                        "height": item.focus_bounding_box.height,
+                    },
+                    "providerDisagreements": item.provider_disagreements,
+                }
+                for item in consensus_result.review_items
             ],
         }

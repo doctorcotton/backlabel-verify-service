@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+from typing import Any
+
+from PIL import Image
+from pydantic import BaseModel, ValidationError
+
+from backlabel_verify_service.application.models import AgentFieldPlan, RegionCandidate
+from backlabel_verify_service.domain.models import BoundingBox
+
+
+class _DetectorPayload(BaseModel):
+    candidates: list[dict[str, Any]]
+
+
+class _OpenAiResponsesVisionRuntime:
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+        timeout_seconds: float | None = None,
+        api_mode: str | None = None,
+    ) -> None:
+        self._api_key = os.getenv("OPENAI_API_KEY", "") if api_key is None else api_key
+        self._base_url = (base_url or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+        self._model = model or os.getenv("OPENAI_MODEL") or "gpt-5.5"
+        self._timeout_seconds = timeout_seconds or float(os.getenv("OPENAI_TIMEOUT_SECONDS") or "60")
+        self._api_mode = api_mode or os.getenv("AGENT_OPENAI_API_MODE") or os.getenv("OPENAI_API_MODE") or "responses"
+        self._disable_thinking = self._resolve_disable_thinking()
+
+    async def generate_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        image_bytes: bytes,
+        image_mime_type: str,
+        json_schema_name: str,
+        json_schema: dict[str, object],
+        image_detail: str = "original",
+    ) -> str:
+        # 统一把视觉模型调用收口到这里，便于后续切 base_url / mode / timeout。
+        if not self._api_key:
+            raise RuntimeError("缺少 AGENT_MANAGER_API_KEY / OPENAI_API_KEY，无法启用字段定位")
+        try:
+            from openai import APITimeoutError, AsyncOpenAI
+        except ImportError as error:
+            raise RuntimeError("缺少 openai 依赖，无法启用 agent_vlm_only") from error
+
+        client = AsyncOpenAI(
+            api_key=self._api_key,
+            base_url=self._base_url,
+            timeout=self._timeout_seconds,
+        )
+        encoded = base64.b64encode(image_bytes).decode("ascii")
+        image_url = f"data:{image_mime_type};base64,{encoded}"
+        try:
+            # 兼容两种 OpenAI 接口形态，但对上层保持同一个“返回 JSON 文本”的契约。
+            if self._api_mode == "chat_completions":
+                request_kwargs: dict[str, object] = {
+                    "model": self._model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": user_prompt},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": image_url, "detail": image_detail},
+                                },
+                            ],
+                        },
+                    ],
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": json_schema_name,
+                            "schema": json_schema,
+                            "strict": True,
+                        },
+                    },
+                }
+                if self._disable_thinking:
+                    request_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+                completion = await client.chat.completions.create(**request_kwargs)
+                return completion.choices[0].message.content or ""
+            response = await client.responses.create(
+                model=self._model,
+                input=[
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": user_prompt},
+                            {"type": "input_image", "image_url": image_url, "detail": image_detail},
+                        ],
+                    },
+                ],
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": json_schema_name,
+                        "schema": json_schema,
+                        "strict": True,
+                    }
+                },
+            )
+            return response.output_text
+        except APITimeoutError as error:
+            raise TimeoutError(f"agent_vlm_only 模型请求超时，已等待 {self._timeout_seconds} 秒") from error
+
+    def _resolve_disable_thinking(self) -> bool:
+        configured = (os.getenv("AGENT_DISABLE_THINKING") or "").strip().lower()
+        if configured in {"1", "true", "yes", "on"}:
+            return True
+        if configured in {"0", "false", "no", "off"}:
+            return False
+        return "moonshot.cn" in self._base_url
+
+
+def build_manager_vision_runtime() -> _OpenAiResponsesVisionRuntime:
+    # 字段定位与 manager agent 共用 AGENT_MANAGER_*，再回退 OPENAI_*。
+    def _read(suffix: str) -> str:
+        value = os.getenv(f"AGENT_MANAGER_{suffix}", "").strip()
+        if value:
+            return value
+        return os.getenv(f"OPENAI_{suffix}", "").strip()
+
+    api_mode = _read("API_MODE") or os.getenv("AGENT_OPENAI_API_MODE") or os.getenv("OPENAI_API_MODE") or "responses"
+    raw_timeout = _read("TIMEOUT_SECONDS")
+    timeout_seconds = float(raw_timeout) if raw_timeout else None
+    return _OpenAiResponsesVisionRuntime(
+        api_key=_read("API_KEY") or None,
+        base_url=_read("BASE_URL") or None,
+        model=_read("MODEL") or None,
+        timeout_seconds=timeout_seconds,
+        api_mode=api_mode,
+    )
+
+
+class OpenAiRegionDetector:
+    provider_name = "field-locator-tool"
+    _DETECT_MAX_SIDE = 1600
+
+    def __init__(
+        self,
+        runtime: _OpenAiResponsesVisionRuntime | None = None,
+        *,
+        system_prompt: str | None = None,
+    ) -> None:
+        self._runtime = runtime or build_manager_vision_runtime()
+        self._system_prompt = system_prompt or (
+            "你是包装背标区域定位助手。只返回候选框，不返回字段值。请找出最可能包含该字段文本的区域。"
+        )
+
+    async def detect(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        image_bytes: bytes,
+        image_mime_type: str,
+        max_candidates: int,
+        attempt_index: int,
+    ) -> list[RegionCandidate]:
+        # 区域检测阶段严格只产出候选框，不允许在这里泄漏字段最终值。
+        detection_image_bytes, detection_image_mime_type = self._build_detection_preview(
+            image_bytes=image_bytes,
+            image_mime_type=image_mime_type,
+        )
+        payload_text = await self._runtime.generate_json(
+            system_prompt=self._system_prompt,
+            user_prompt=(
+                f"字段名：{field_plan.field_key}\n"
+                f"最多返回 {max_candidates} 个候选框。\n"
+                f"当前是第 {attempt_index} 次定位。\n"
+                "所有坐标请返回相对于整张图的 0 到 1 归一化数值。"
+            ),
+            image_bytes=detection_image_bytes,
+            image_mime_type=detection_image_mime_type,
+            json_schema_name="region_detection",
+            json_schema={
+                "type": "object",
+                "properties": {
+                    "candidates": {
+                        "type": "array",
+                        "maxItems": max_candidates,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "candidateId": {"type": "string"},
+                                "left": {"type": "number"},
+                                "top": {"type": "number"},
+                                "width": {"type": "number"},
+                                "height": {"type": "number"},
+                                "score": {"type": "number"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["candidateId", "left", "top", "width", "height", "score", "rationale"],
+                            "additionalProperties": False,
+                        },
+                    }
+                },
+                "required": ["candidates"],
+                "additionalProperties": False,
+            },
+            image_detail="high",
+        )
+        try:
+            payload = _DetectorPayload.model_validate(json.loads(payload_text))
+        except (json.JSONDecodeError, ValidationError) as error:
+            raise RuntimeError(f"区域定位结果不合法: {error}") from error
+        return [
+            RegionCandidate(
+                candidate_id=str(item["candidateId"]),
+                bounding_box=BoundingBox(
+                    left=float(item["left"]),
+                    top=float(item["top"]),
+                    width=float(item["width"]),
+                    height=float(item["height"]),
+                ),
+                score=float(item["score"]),
+                rationale=str(item["rationale"]),
+            )
+            for item in payload.candidates
+        ]
+
+    def _build_detection_preview(
+        self,
+        *,
+        image_bytes: bytes,
+        image_mime_type: str,
+    ) -> tuple[bytes, str]:
+        # detect 只吃布局，不必把接近 4K 的整图原样发给模型。
+        image = Image.open(io.BytesIO(image_bytes))
+        longest_side = max(image.width, image.height)
+        if longest_side <= self._DETECT_MAX_SIDE:
+            return image_bytes, image_mime_type
+
+        scale = self._DETECT_MAX_SIDE / float(longest_side)
+        resized = image.resize(
+            (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+        output = io.BytesIO()
+        resized.save(output, format="PNG")
+        return output.getvalue(), "image/png"

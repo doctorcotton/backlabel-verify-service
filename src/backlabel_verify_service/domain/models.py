@@ -8,11 +8,17 @@ class PipelineProfile(StrEnum):
     OCR_ONLY = "ocr_only"
     VLM_ONLY = "vlm_only"
     OCR_THEN_LLM = "ocr_then_llm"
+    AGENT_VLM_ONLY = "agent_vlm_only"
 
 
 class VerificationStatus(StrEnum):
     PASS = "PASS"
     FAIL = "FAIL"
+    REVIEW = "REVIEW"
+
+
+class ConsensusStatus(StrEnum):
+    AGREED = "AGREED"
     REVIEW = "REVIEW"
 
 
@@ -213,4 +219,50 @@ class VerificationResult:
     status: VerificationStatus
     summary: VerificationSummary
     items: list[FieldVerificationResult]
+    artifacts: list[ArtifactReference] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ConsensusCandidate:
+    provider_name: str
+    round_index: int
+    text: str
+    confidence: float
+    normalized_text: str
+    bounding_box: BoundingBox
+
+
+@dataclass(slots=True)
+class ConsensusBlock:
+    block_id: str
+    block_type: str
+    bounding_box: BoundingBox
+    final_text: str
+    consensus_status: ConsensusStatus
+    candidates: list[ConsensusCandidate] = field(default_factory=list)
+    recheck_count: int = 0
+
+
+@dataclass(slots=True)
+class ConsensusReviewItem:
+    block_id: str
+    reason: str
+    focus_bounding_box: BoundingBox
+    provider_disagreements: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ConsensusTranscriptionSummary:
+    total_block_count: int
+    agreed_block_count: int
+    review_block_count: int
+    provider_names: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ConsensusTranscriptionResult:
+    summary: ConsensusTranscriptionSummary
+    full_text: str
+    blocks: list[ConsensusBlock] = field(default_factory=list)
+    review_items: list[ConsensusReviewItem] = field(default_factory=list)
     artifacts: list[ArtifactReference] = field(default_factory=list)

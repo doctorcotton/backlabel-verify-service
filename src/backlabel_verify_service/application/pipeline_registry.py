@@ -43,6 +43,8 @@ class StageMetric:
     provider_name: str
     status: str
     duration_ms: float
+    block_id: str | None = None
+    round_index: int | None = None
 
 
 @dataclass(slots=True)

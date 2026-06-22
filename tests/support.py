@@ -1,9 +1,21 @@
 from __future__ import annotations
 
-from backlabel_verify_service.application.ports import BlockCropper, OcrProvider, StructuredDocumentParser, TextPostProcessor
+from backlabel_verify_service.application.ports import (
+    BlockCropper,
+    FieldWorkflowRuntime,
+    OcrProvider,
+    StructuredDocumentParser,
+    TextPostProcessor,
+    VisionModelClient,
+)
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.domain.models import BoundingBox, OcrProviderResult, RecognizedTextLine, TextPostProcessResult
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    OcrProviderResult,
+    RecognizedTextLine,
+    TextPostProcessResult,
+)
 
 
 class StubPaddleOcrProvider:
@@ -51,6 +63,21 @@ class StubTextPostProcessor:
         )
 
 
+class StubVisionModelClient:
+    def __init__(self, provider_name: str, responses: list[str]) -> None:
+        self.provider_name = provider_name
+        self._responses = list(responses)
+        self.requests: list[object] = []
+
+    async def generate_json(self, request) -> object:
+        self.requests.append(request)
+        if not self._responses:
+            raise RuntimeError(f"{self.provider_name} 没有更多 stub 响应")
+        from backlabel_verify_service.application.models import VisionModelResponse
+
+        return VisionModelResponse(output_text=self._responses.pop(0))
+
+
 def build_test_service(
     *,
     ocr_provider: OcrProvider | None = None,
@@ -58,6 +85,10 @@ def build_test_service(
     structured_document_parser: StructuredDocumentParser | None = None,
     block_cropper: BlockCropper | None = None,
     text_post_processor: TextPostProcessor | None = None,
+    consensus_vision_clients: list[VisionModelClient] | None = None,
+    consensus_block_segmenter=None,
+    consensus_judge=None,
+    field_workflow_runtime: FieldWorkflowRuntime | None = None,
 ) -> VerificationApplicationService:
     return VerificationApplicationService.build_default(
         ocr_provider=ocr_provider or StubPaddleOcrProvider(),
@@ -65,4 +96,8 @@ def build_test_service(
         structured_document_parser=structured_document_parser,
         block_cropper=block_cropper,
         text_post_processor=text_post_processor or StubTextPostProcessor(),
+        consensus_vision_clients=consensus_vision_clients,
+        consensus_block_segmenter=consensus_block_segmenter,
+        consensus_judge=consensus_judge,
+        field_workflow_runtime=field_workflow_runtime,
     )

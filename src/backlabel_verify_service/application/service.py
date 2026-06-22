@@ -3,11 +3,16 @@ from __future__ import annotations
 from backlabel_verify_service.application.models import VerificationTask
 from backlabel_verify_service.application.ports import (
     BlockCropper,
+    ConsensusBlockSegmenter,
     ExpectedFieldProvider,
+    FieldWorkflowRuntime,
+    LosslessRegionCropper,
     OcrProvider,
+    RegionDetector,
     StructuredDocumentParser,
     SourceDocumentPreprocessor,
     TextPostProcessor,
+    VisionModelClient,
 )
 from backlabel_verify_service.bootstrap.default_service_factory import build_default_verify_use_case
 from backlabel_verify_service.application.use_cases import VerifyDocumentUseCase
@@ -30,6 +35,12 @@ class VerificationApplicationService:
         structured_document_parser: StructuredDocumentParser | None = None,
         block_cropper: BlockCropper | None = None,
         text_post_processor: TextPostProcessor | None = None,
+        consensus_vision_clients: list[VisionModelClient] | None = None,
+        consensus_block_segmenter: ConsensusBlockSegmenter | None = None,
+        consensus_judge=None,
+        region_detector: RegionDetector | None = None,
+        lossless_region_cropper: LosslessRegionCropper | None = None,
+        field_workflow_runtime: FieldWorkflowRuntime | None = None,
     ) -> "VerificationApplicationService":
         return cls(
             use_case=build_default_verify_use_case(
@@ -40,6 +51,12 @@ class VerificationApplicationService:
                 structured_document_parser=structured_document_parser,
                 block_cropper=block_cropper,
                 text_post_processor=text_post_processor,
+                consensus_vision_clients=consensus_vision_clients,
+                consensus_block_segmenter=consensus_block_segmenter,
+                consensus_judge=consensus_judge,
+                region_detector=region_detector,
+                lossless_region_cropper=lossless_region_cropper,
+                field_workflow_runtime=field_workflow_runtime,
             )
         )
 
@@ -123,6 +140,44 @@ class VerificationApplicationService:
             expected_fields=expected_fields,
             document_id=document_id,
             template_id=template_id,
+            debug=debug,
+        )
+
+    async def submit_consensus_transcription_task(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        document_id: str | None,
+        template_id: str | None,
+        debug: bool,
+        ) -> VerificationTask:
+        return await self._use_case.submit_consensus_transcription(
+            filename=filename,
+            file_bytes=file_bytes,
+            content_type=content_type,
+            document_id=document_id,
+            template_id=template_id,
+            debug=debug,
+        )
+
+    async def submit_agent_verification_task(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        expected_fields: list[ExpectedFieldInput],
+        document_id: str | None,
+        debug: bool,
+    ) -> VerificationTask:
+        return await self._use_case.submit_agent_verification(
+            filename=filename,
+            file_bytes=file_bytes,
+            content_type=content_type,
+            expected_fields=expected_fields,
+            document_id=document_id,
             debug=debug,
         )
 

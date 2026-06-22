@@ -310,6 +310,14 @@ def test_openai_compatible_vision_model_client_builds_local_url_image_input(tmp_
     assert (tmp_path / generated_name).exists()
 
 
+def test_openai_compatible_vision_model_client_keeps_explicit_empty_api_key(monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "fallback-openai-key")
+
+    client = OpenAiCompatibleVisionModelClient(api_key="")
+
+    assert client._api_key == ""
+
+
 async def test_openai_compatible_vision_model_client_wraps_httpx_timeout(monkeypatch) -> None:
     class StubAsyncClient:
         def __init__(self, *, timeout: float) -> None:
@@ -354,6 +362,75 @@ async def test_openai_compatible_vision_model_client_wraps_httpx_timeout(monkeyp
         assert "75.0" in str(error)
     else:
         raise AssertionError("expected TimeoutError")
+
+
+async def test_openai_compatible_vision_model_client_logs_vllm_output(caplog, monkeypatch) -> None:
+    class StubResponse:
+        status_code = 200
+        headers = {"x-request-id": "req-vllm-1"}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"text":"净含量：600mL","confidence":0.97}',
+                        }
+                    }
+                ]
+            }
+
+    class StubAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            self.timeout = timeout
+
+        async def __aenter__(self) -> "StubAsyncClient":
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]) -> StubResponse:
+            del url, headers, json
+            return StubResponse()
+
+    monkeypatch.setattr(
+        "backlabel_verify_service.data.openai_compatible_vision_client.httpx.AsyncClient",
+        StubAsyncClient,
+    )
+    client = OpenAiCompatibleVisionModelClient(
+        provider_name="vllm_a",
+        api_key="test-key",
+        api_mode="chat_completions",
+        model="mock-vllm-model",
+    )
+
+    with caplog.at_level("INFO"):
+        response = await client.generate_json(
+            VisionModelRequest(
+                system_prompt="system",
+                user_prompt="user",
+                image_bytes=_build_png_bytes(),
+                image_mime_type="image/png",
+                json_schema_name="field_correction",
+                json_schema={
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string"},
+                        "confidence": {"type": "number"},
+                    },
+                    "required": ["text", "confidence"],
+                    "additionalProperties": False,
+                },
+            )
+        )
+
+    assert response.output_text == '{"text":"净含量：600mL","confidence":0.97}'
+    assert "vllm_output provider=vllm_a model=mock-vllm-model" in caplog.text
+    assert 'output_text={"text":"净含量：600mL","confidence":0.97}' in caplog.text
 
 
 def _build_context(image_bytes: bytes | None = None) -> PipelineContext:

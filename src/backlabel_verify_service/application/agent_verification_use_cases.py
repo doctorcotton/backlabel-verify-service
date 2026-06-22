@@ -1,0 +1,482 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from time import perf_counter
+
+from backlabel_verify_service.application.models import (
+    AgentFieldPlan,
+    FieldAgentExecution,
+    TranscriptionResult,
+)
+from backlabel_verify_service.application.pipeline_registry import StageArtifact, StageMetric
+from backlabel_verify_service.application.ports import (
+    FieldWorkflowRuntime,
+    PromptRegistry,
+    SourceDocumentPreprocessError,
+    SourceDocumentPreprocessor,
+)
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    ComparisonRule,
+    ExpectedField,
+    ExpectedFieldInput,
+    FieldVerificationResult,
+    NormalizedDocument,
+    PipelineProfile,
+    TranscriptBlock,
+    TranscriptLine,
+    VerificationEvidence,
+    VerificationResult,
+    VerificationSummary,
+    VerificationStatus,
+    WorkflowStage,
+)
+from backlabel_verify_service.domain.verification import build_character_diffs
+
+
+@dataclass(slots=True)
+class AgentVerificationExecutionResult:
+    transcription_result: TranscriptionResult
+    verification_result: VerificationResult
+    stage_artifacts: list[StageArtifact]
+    stage_metrics: list[StageMetric]
+    provider_events: list[dict[str, object]]
+
+
+def _stage_metric(stage_name: str, provider_name: str, started_at: float) -> StageMetric:
+    return StageMetric(
+        stage_name=stage_name,
+        provider_name=provider_name,
+        status="succeeded",
+        duration_ms=(perf_counter() - started_at) * 1000,
+    )
+
+
+class AgentOrchestratorUseCase:
+    def __init__(
+        self,
+        *,
+        source_document_preprocessor: SourceDocumentPreprocessor,
+        prompt_registry: PromptRegistry,
+        field_workflow_runtime: FieldWorkflowRuntime,
+    ) -> None:
+        self._source_document_preprocessor = source_document_preprocessor
+        self._prompt_registry = prompt_registry
+        self._field_workflow_runtime = field_workflow_runtime
+
+    async def execute(
+        self,
+        *,
+        filename: str,
+        content_type: str | None,
+        source_file_bytes: bytes,
+        expected_fields: list[ExpectedFieldInput],
+        document_id: str | None,
+        debug: bool,
+        trace_id: str = "agent-trace",
+    ) -> AgentVerificationExecutionResult:
+        stage_artifacts: list[StageArtifact] = []
+        stage_metrics: list[StageMetric] = []
+        provider_events: list[dict[str, object]] = []
+
+        normalize_started_at = perf_counter()
+        try:
+            prepared_source = await self._source_document_preprocessor.preprocess(
+                filename=filename,
+                content_type=content_type,
+                file_bytes=source_file_bytes,
+            )
+        except SourceDocumentPreprocessError:
+            raise
+        except Exception as error:
+            raise SourceDocumentPreprocessError(str(error)) from error
+        self._ensure_supported_image(prepared_source.content_type)
+        stage_artifacts.append(
+            StageArtifact(
+                stage_name=WorkflowStage.NORMALIZE.value,
+                provider_name=prepared_source.preprocessor_name or "source-document-preprocessor",
+                content_type=prepared_source.content_type,
+                content=prepared_source.file_bytes,
+                always_include=debug,
+                summary={
+                    "sourceFilename": filename,
+                    "targetFilename": prepared_source.filename,
+                    "preprocessed": prepared_source.preprocessed,
+                },
+            )
+        )
+        stage_metrics.append(
+            _stage_metric(
+                WorkflowStage.NORMALIZE.value,
+                prepared_source.preprocessor_name or "source-document-preprocessor",
+                normalize_started_at,
+            )
+        )
+
+        prompt_manifest_started_at = perf_counter()
+        prompt_manifest = self._prompt_registry.build_manifest(
+            ["agent_manager", "field_locator", "field_referee", "provider_region_ocr"]
+        )
+        stage_artifacts.append(
+            StageArtifact(
+                stage_name="agent_prompt_manifest",
+                provider_name="prompt-registry",
+                content_type="application/json",
+                content=json.dumps(
+                    [
+                        {
+                            "name": item.name,
+                            "path": item.path,
+                            "version": item.version,
+                            "sha256": item.sha256,
+                        }
+                        for item in prompt_manifest
+                    ],
+                    ensure_ascii=False,
+                ),
+                always_include=True,
+                summary={"promptCount": len(prompt_manifest)},
+            )
+        )
+        stage_metrics.append(_stage_metric("agent_prompt_manifest", "prompt-registry", prompt_manifest_started_at))
+
+        field_plans = [
+            AgentFieldPlan(field_key=item.field_key)
+            for item in expected_fields
+            if item.required
+        ]
+        resolved_expected_fields = {
+            item.field_key: ExpectedField(
+                field_key=item.field_key,
+                expected_text=item.expected_text,
+                comparison_rule=item.comparison_rule if item.comparison_rule is not None else ComparisonRule.EXACT_MATCH,
+                review_confidence_threshold=item.review_confidence_threshold,
+            )
+            for item in expected_fields
+            if item.required
+        }
+        stage_artifacts.append(
+            StageArtifact(
+                stage_name="agent_field_plan",
+                provider_name="agent-harness",
+                content_type="application/json",
+                content=json.dumps(
+                    {"fields": [{"fieldKey": plan.field_key} for plan in field_plans]},
+                    ensure_ascii=False,
+                ),
+                always_include=True,
+                summary={"fieldCount": len(field_plans), "documentId": document_id},
+            )
+        )
+
+        field_executions: list[FieldAgentExecution] = []
+        for field_plan in field_plans:
+            execution = await self._field_workflow_runtime.run_field(
+                field_plan=field_plan,
+                expected_field=resolved_expected_fields[field_plan.field_key],
+                image_bytes=prepared_source.file_bytes,
+                image_mime_type=prepared_source.content_type,
+                trace_id=trace_id,
+                debug=debug,
+            )
+            field_executions.append(execution)
+            stage_artifacts.extend(self._build_field_stage_artifacts(execution=execution, debug=debug))
+            stage_metrics.extend(self._build_stage_metrics(execution.stage_metric_payloads))
+
+        transcription_started_at = perf_counter()
+        transcription_result = self._build_transcription_result(
+            filename=prepared_source.filename,
+            content_type=prepared_source.content_type,
+            source_filename=filename,
+            source_content_type=self._resolve_content_type(content_type),
+            field_executions=field_executions,
+        )
+        stage_artifacts.append(
+            StageArtifact(
+                stage_name=WorkflowStage.FUSE_TRANSCRIPT.value,
+                provider_name="agent-harness",
+                content_type="application/json",
+                content=json.dumps(
+                    {
+                        "fullText": transcription_result.full_text,
+                        "blockCount": len(transcription_result.blocks),
+                    },
+                    ensure_ascii=False,
+                ),
+                always_include=True,
+            )
+        )
+        stage_metrics.append(_stage_metric(WorkflowStage.FUSE_TRANSCRIPT.value, "agent-harness", transcription_started_at))
+
+        verification_started_at = perf_counter()
+        verification_result = self._build_verification_result(
+            expected_fields=resolved_expected_fields,
+            field_executions=field_executions,
+        )
+        stage_artifacts.append(
+            StageArtifact(
+                stage_name="agent_verification_result",
+                provider_name="agent-harness",
+                content_type="application/json",
+                content=json.dumps(
+                    {
+                        "status": verification_result.status.value,
+                        "checkedFieldCount": verification_result.summary.checked_field_count,
+                    },
+                    ensure_ascii=False,
+                ),
+                always_include=True,
+            )
+        )
+        stage_metrics.append(_stage_metric("compare_fields", "agent-harness", verification_started_at))
+        return AgentVerificationExecutionResult(
+            transcription_result=transcription_result,
+            verification_result=verification_result,
+            stage_artifacts=stage_artifacts,
+            stage_metrics=stage_metrics,
+            provider_events=provider_events,
+        )
+
+    def _build_field_stage_artifacts(
+        self,
+        *,
+        execution: FieldAgentExecution,
+        debug: bool,
+    ) -> list[StageArtifact]:
+        artifacts: list[StageArtifact] = []
+        for attempt_index, candidates in enumerate(execution.candidate_attempts, start=1):
+            artifacts.append(
+                StageArtifact(
+                    stage_name="field_region_candidates",
+                    provider_name="field-locator-tool",
+                    content_type="application/json",
+                    content=json.dumps(
+                        {
+                            "fieldKey": execution.field_plan.field_key,
+                            "attemptIndex": attempt_index,
+                            "candidates": [
+                                {
+                                    "candidateId": candidate.candidate_id,
+                                    "score": candidate.score,
+                                    "rationale": candidate.rationale,
+                                    "bbox": {
+                                        "left": candidate.bounding_box.left,
+                                        "top": candidate.bounding_box.top,
+                                        "width": candidate.bounding_box.width,
+                                        "height": candidate.bounding_box.height,
+                                    },
+                                }
+                                for candidate in candidates
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    always_include=True,
+                    summary={
+                        "fieldKey": execution.field_plan.field_key,
+                        "attemptIndex": attempt_index,
+                        "candidateCount": len(candidates),
+                    },
+                )
+            )
+        for matrix in execution.candidate_matrices:
+            if matrix.crop is not None:
+                artifacts.append(
+                    StageArtifact(
+                        stage_name="field_region_crop",
+                        provider_name="lossless-region-cropper",
+                        content_type=matrix.crop.image_mime_type,
+                        content=matrix.crop.image_bytes,
+                        always_include=debug,
+                        summary={
+                            "fieldKey": execution.field_plan.field_key,
+                            "candidateId": matrix.candidate.candidate_id,
+                            "width": matrix.crop.width,
+                            "height": matrix.crop.height,
+                        },
+                    )
+                )
+            artifacts.append(
+                StageArtifact(
+                    stage_name="field_provider_matrix",
+                    provider_name="provider-fanout-service",
+                    content_type="application/json",
+                    content=json.dumps(
+                        {
+                            "fieldKey": execution.field_plan.field_key,
+                            "candidateId": matrix.candidate.candidate_id,
+                            "cropError": matrix.crop_error,
+                            "providerResults": [
+                                {
+                                    "providerName": result.provider_name,
+                                    "text": result.text,
+                                    "confidence": result.confidence,
+                                    "rationale": result.rationale,
+                                    "normalizedText": result.normalized_text,
+                                    "errorMessage": result.error_message,
+                                }
+                                for result in matrix.provider_results
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    always_include=True,
+                    summary={
+                        "fieldKey": execution.field_plan.field_key,
+                        "candidateId": matrix.candidate.candidate_id,
+                        "providerCount": len(matrix.provider_results),
+                    },
+                )
+            )
+        artifacts.append(
+            StageArtifact(
+                stage_name="field_referee_decision",
+                provider_name="field-referee",
+                content_type="application/json",
+                content=json.dumps(
+                    {
+                        "fieldKey": execution.decision.field_key,
+                        "actualText": execution.decision.actual_text,
+                        "status": execution.decision.status.value,
+                        "decisionReason": execution.decision.decision_reason,
+                        "selectedCandidateId": execution.decision.selected_candidate_id,
+                        "selectedProviderName": execution.decision.selected_provider_name,
+                        "disagreeingProviders": execution.decision.disagreeing_providers,
+                        "managerNotes": execution.manager_notes,
+                    },
+                    ensure_ascii=False,
+                ),
+                always_include=True,
+                summary={
+                    "fieldKey": execution.decision.field_key,
+                    "status": execution.decision.status.value,
+                },
+            )
+        )
+        return artifacts
+
+    def _build_stage_metrics(self, metric_payloads: list[dict[str, object]]) -> list[StageMetric]:
+        return [
+            StageMetric(
+                stage_name=str(payload["stage_name"]),
+                provider_name=str(payload["provider_name"]),
+                status=str(payload["status"]),
+                duration_ms=float(payload["duration_ms"]),
+                block_id=str(payload["block_id"]) if payload.get("block_id") is not None else None,
+                round_index=int(payload["round_index"]) if payload.get("round_index") is not None else None,
+            )
+            for payload in metric_payloads
+        ]
+
+    def _build_transcription_result(
+        self,
+        *,
+        filename: str,
+        content_type: str,
+        source_filename: str,
+        source_content_type: str,
+        field_executions: list[FieldAgentExecution],
+    ) -> TranscriptionResult:
+        blocks: list[TranscriptBlock] = []
+        for execution in field_executions:
+            bbox = execution.decision.bounding_box or (execution.candidate_matrices[0].candidate.bounding_box if execution.candidate_matrices else None)
+            resolved_bbox = bbox or self._empty_bbox()
+            line = TranscriptLine(
+                text=execution.decision.actual_text,
+                confidence=execution.decision.confidence,
+                provider_name=execution.decision.selected_provider_name or "field-referee",
+                bounding_box=resolved_bbox,
+                source_stage="field_referee_decision",
+            )
+            blocks.append(
+                TranscriptBlock(
+                    block_id=execution.field_plan.field_key,
+                    page_number=1,
+                    text=execution.decision.actual_text,
+                    provider_name=execution.decision.selected_provider_name or "field-referee",
+                    confidence=execution.decision.confidence,
+                    bounding_box=resolved_bbox,
+                    source_stage="field_referee_decision",
+                    block_type="agent_field",
+                    lines=[line],
+                )
+            )
+        return TranscriptionResult(
+            normalized_document=NormalizedDocument(
+                filename=filename,
+                content_type=content_type,
+                source_filename=source_filename,
+                source_content_type=source_content_type,
+            ),
+            blocks=blocks,
+            full_text="\n".join(block.text for block in blocks if block.text.strip()),
+            executed_stages=[
+                WorkflowStage.NORMALIZE,
+                WorkflowStage.TRANSCRIBE_PAGE_OR_BLOCK,
+                WorkflowStage.FUSE_TRANSCRIPT,
+            ],
+        )
+
+    def _build_verification_result(
+        self,
+        *,
+        expected_fields: dict[str, ExpectedField],
+        field_executions: list[FieldAgentExecution],
+    ) -> VerificationResult:
+        items: list[FieldVerificationResult] = []
+        for execution in field_executions:
+            expected_field = expected_fields[execution.field_plan.field_key]
+            items.append(
+                FieldVerificationResult(
+                    field_key=execution.decision.field_key,
+                    expected_text=expected_field.expected_text,
+                    actual_text=execution.decision.actual_text,
+                    status=execution.decision.status,
+                    matched_rule=execution.decision.matched_rule,
+                    decision_reason=execution.decision.decision_reason,
+                    ocr_raw_text=execution.decision.ocr_raw_text,
+                    llm_corrected_text=execution.decision.llm_corrected_text,
+                    diffs=build_character_diffs(expected_field.expected_text, execution.decision.actual_text),
+                    evidence=VerificationEvidence(
+                        provider_name=execution.decision.selected_provider_name or "field-referee",
+                        confidence=execution.decision.confidence,
+                        pipeline_profile=PipelineProfile.AGENT_VLM_ONLY,
+                        source_stage="field_referee_decision",
+                        bounding_box=execution.decision.bounding_box,
+                    ),
+                )
+            )
+        pass_count = sum(1 for item in items if item.status.value == "PASS")
+        fail_count = sum(1 for item in items if item.status.value == "FAIL")
+        review_count = sum(1 for item in items if item.status.value == "REVIEW")
+        if fail_count > 0:
+            overall_status = VerificationStatus.FAIL
+        elif review_count > 0:
+            overall_status = VerificationStatus.REVIEW
+        else:
+            overall_status = VerificationStatus.PASS
+        return VerificationResult(
+            status=overall_status,
+            summary=VerificationSummary(
+                checked_field_count=len(items),
+                pass_count=pass_count,
+                fail_count=fail_count,
+                review_count=review_count,
+            ),
+            items=items,
+        )
+
+    def _resolve_content_type(self, content_type: str | None) -> str:
+        normalized_content_type = (content_type or "").split(";", 1)[0].strip().lower()
+        return normalized_content_type or "application/octet-stream"
+
+    def _ensure_supported_image(self, content_type: str) -> None:
+        if content_type not in {"image/png", "image/jpeg", "image/jpg"}:
+            raise RuntimeError("agent_vlm_only 当前仅支持 PNG/JPG 单页图片")
+
+    def _empty_bbox(self):
+        return BoundingBox(left=0, top=0, width=0, height=0)
+
+
+AgentVerifyDocumentUseCase = AgentOrchestratorUseCase

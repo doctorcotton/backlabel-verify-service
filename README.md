@@ -204,6 +204,20 @@ uv run python -m pytest
 uv run uvicorn backlabel_verify_service.app:app --reload
 ```
 
+如果要跑新的 `agent_vlm_only` 字段区域并行识别链路，建议先复制 agent 专用环境文件：
+
+```bash
+cp .env.agents.example .env.agents.local
+```
+
+加载优先级：
+
+1. 进程里已经显式导出的环境变量
+2. 仓库根目录 `.env.agents.local`
+3. 代码里的默认回退值
+
+这样可以把 `manager/referee` agent 的配置和 `vllm/kimi/qwen` OCR provider 的配置拆开管理，不和通用 `OPENAI_*` 混在一起。
+
 ## OCR / MinerU / 真实样本调试
 
 ### PaddleOCR
@@ -241,10 +255,31 @@ RUN_REAL_FILE=1 UV_CACHE_DIR=/tmp/uv-cache uv run pytest tests/integration/test_
 RUN_REAL_FILE=1 OPENAI_API_KEY=你的key OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_MODEL=gpt-5.5 OPENAI_API_MODE=chat_completions UV_CACHE_DIR=/tmp/uv-cache PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True uv run pytest tests/integration/test_real_svg_openai_postprocess.py -v -s
 ```
 
+如果走 OpenAI 兼容视觉后处理链路，当前仓库已经验证两条官方兼容入口：
+
+- `Kimi` 官方兼容接口
+  - `base URL`: `https://api.moonshot.cn/v1`
+  - 包装脚本：`./scripts/run_kimi_real_svg_test.sh`
+- `Qwen` 官方兼容接口
+  - `base URL`: `https://dashscope.aliyuncs.com/compatible-mode/v1`
+  - 包装脚本：`./scripts/run_qwen_real_svg_test.sh`
+
 如果走 Kimi 兼容接口：
 
 ```bash
 ./scripts/run_kimi_real_svg_test.sh
+```
+
+如果走 Qwen 兼容接口：
+
+```bash
+./scripts/run_qwen_real_svg_test.sh
+```
+
+如果不走包装脚本，直接用 Qwen 官方兼容 base URL 跑真实文件测试：
+
+```bash
+RUN_REAL_FILE=1 OPENAI_API_KEY=你的key OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1 OPENAI_MODEL=qwen3.7-plus OPENAI_API_MODE=chat_completions UV_CACHE_DIR=/tmp/uv-cache PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True uv run pytest tests/integration/test_real_svg_openai_postprocess.py -v -s
 ```
 
 如果要看真实 PDF 结构化解析：

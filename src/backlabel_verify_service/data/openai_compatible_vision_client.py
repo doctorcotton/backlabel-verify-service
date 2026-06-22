@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -9,6 +10,8 @@ from uuid import uuid4
 import httpx
 
 from backlabel_verify_service.application.models import VisionModelRequest, VisionModelResponse
+
+logger = logging.getLogger(__name__)
 
 
 class OpenAiCompatibleVisionModelClient:
@@ -18,6 +21,7 @@ class OpenAiCompatibleVisionModelClient:
     def __init__(
         self,
         *,
+        provider_name: str | None = None,
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
@@ -28,7 +32,9 @@ class OpenAiCompatibleVisionModelClient:
         image_url_base: str | None = None,
         image_url_directory: str | None = None,
     ) -> None:
-        self._api_key = api_key or os.getenv("OPENAI_API_KEY", "")
+        self.provider_name = provider_name or self.provider_name
+        # 显式传入空串时，说明上层要阻断对 OPENAI_* 环境变量的回退。
+        self._api_key = os.getenv("OPENAI_API_KEY", "") if api_key is None else api_key
         self._base_url = (base_url or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
         self._model = model or os.getenv("OPENAI_DEFAULT_MODEL") or os.getenv("OPENAI_MODEL") or "gpt-5.5"
         self._timeout_seconds = self._resolve_timeout_seconds(timeout_seconds)
@@ -69,7 +75,15 @@ class OpenAiCompatibleVisionModelClient:
         except httpx.TimeoutException as error:
             raise TimeoutError(f"视觉模型请求超时，已等待 {self._timeout_seconds} 秒") from error
         response.raise_for_status()
-        return VisionModelResponse(output_text=extractor(response.json()))
+        response_payload = response.json()
+        output_text = extractor(response_payload)
+        self._log_provider_output(
+            endpoint=endpoint,
+            status_code=response.status_code,
+            request_id=response.headers.get("x-request-id"),
+            output_text=output_text,
+        )
+        return VisionModelResponse(output_text=output_text)
 
     def _resolve_timeout_seconds(self, configured_timeout: float | None) -> float:
         if configured_timeout is not None:
@@ -215,3 +229,23 @@ class OpenAiCompatibleVisionModelClient:
             if isinstance(content, str):
                 return content
         raise RuntimeError("OpenAI chat.completions 响应里没有 message.content")
+
+    def _log_provider_output(
+        self,
+        *,
+        endpoint: str,
+        status_code: int,
+        request_id: str | None,
+        output_text: str,
+    ) -> None:
+        if not self.provider_name.startswith("vllm"):
+            return
+        logger.info(
+            "vllm_output provider=%s model=%s endpoint=%s status_code=%s request_id=%s output_text=%s",
+            self.provider_name,
+            self._model,
+            endpoint,
+            status_code,
+            request_id or "",
+            output_text,
+        )

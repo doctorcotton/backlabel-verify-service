@@ -4,11 +4,21 @@ from datetime import datetime
 from typing import Protocol
 
 from backlabel_verify_service.application.models import (
+    AgentFieldPlan,
     BlockImageRef,
+    CandidateOcrMatrix,
     CroppedBlockImage,
+    DocumentConsensusBlock,
     DocumentBlock,
+    FieldAgentExecution,
+    FieldDecisionOutcome,
+    LosslessCropResult,
     ParsedDocument,
     PreparedSourceDocument,
+    PromptManifestEntry,
+    ProviderRegionOcrResult,
+    RefereeDecision,
+    RegionCandidate,
     TaskStatus,
     VerificationTask,
     VisionModelRequest,
@@ -124,10 +134,79 @@ class TextPostProcessor(Protocol):
     ) -> TextPostProcessResult: ...
 
 
+class RegionDetector(Protocol):
+    provider_name: str
+
+    async def detect(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        image_bytes: bytes,
+        image_mime_type: str,
+        max_candidates: int,
+        attempt_index: int,
+    ) -> list[RegionCandidate]: ...
+
+
+class LosslessRegionCropper(Protocol):
+    provider_name: str
+
+    async def crop(
+        self,
+        *,
+        image_bytes: bytes,
+        image_mime_type: str,
+        candidate: RegionCandidate,
+    ) -> LosslessCropResult: ...
+
+
 class VisionModelClient(Protocol):
     provider_name: str
 
     async def generate_json(self, request: VisionModelRequest) -> VisionModelResponse: ...
+
+
+class ConsensusBlockSegmenter(Protocol):
+    async def segment(
+        self,
+        *,
+        recognized_lines: list[RecognizedTextLine],
+    ) -> list[DocumentConsensusBlock]: ...
+
+
+class ConsensusJudge(Protocol):
+    def normalize_text(self, value: str) -> str: ...
+    def decide(self, *, block_id: str, candidates: list[object]) -> object: ...
+
+
+class FieldWorkflowRuntime(Protocol):
+    async def run_field(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        expected_field: ExpectedField,
+        image_bytes: bytes,
+        image_mime_type: str,
+        trace_id: str,
+        debug: bool,
+    ) -> FieldAgentExecution: ...
+
+
+class RefereeAgentGateway(Protocol):
+    async def decide(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        expected_field: ExpectedField,
+        candidate_matrices: list[CandidateOcrMatrix],
+        trace_id: str,
+    ) -> RefereeDecision: ...
+
+
+class PromptRegistry(Protocol):
+    def get(self, prompt_name: str) -> PromptManifestEntry: ...
+    def render(self, prompt_name: str) -> str: ...
+    def build_manifest(self, prompt_names: list[str]) -> list[PromptManifestEntry]: ...
 
 
 class PipelineRunner(Protocol):

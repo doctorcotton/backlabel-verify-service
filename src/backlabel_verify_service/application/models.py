@@ -8,12 +8,15 @@ from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
     BoundingBox,
+    ComparisonRule,
+    ConsensusTranscriptionResult,
     ExpectedFieldInput,
     PipelineProfile,
     TranscriptionResult,
     VerificationError,
     VerificationReport,
     VerificationResult,
+    VerificationStatus,
 )
 
 
@@ -29,6 +32,8 @@ class TaskKind(StrEnum):
     LEGACY_VERIFY = "LEGACY_VERIFY"
     TRANSCRIPTION = "TRANSCRIPTION"
     VERIFICATION = "VERIFICATION"
+    CONSENSUS_TRANSCRIPTION = "CONSENSUS_TRANSCRIPTION"
+    AGENT_VERIFICATION = "AGENT_VERIFICATION"
 
 
 @dataclass(slots=True)
@@ -49,6 +54,7 @@ class VerificationTask:
     report: VerificationReport | None = None
     transcription: TranscriptionResult | None = None
     verification: VerificationResult | None = None
+    consensus_transcription: ConsensusTranscriptionResult | None = None
     error: VerificationError | None = None
     source_file_ref: ArtifactStoragePointer | None = None
     artifacts: list[ArtifactReference] = field(default_factory=list)
@@ -178,3 +184,109 @@ class VisionModelRequest:
 @dataclass(slots=True)
 class VisionModelResponse:
     output_text: str
+
+
+@dataclass(slots=True)
+class DocumentConsensusBlock:
+    block_id: str
+    block_type: str
+    bounding_box: BoundingBox
+    seed_text: str
+    recognized_lines: list[RecognizedTextLine] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class AgentFieldPlan:
+    # 识别阶段只暴露字段标识，不暴露期望文本，避免泄漏核对答案。
+    field_key: str
+
+
+@dataclass(slots=True, frozen=True)
+class RegionCandidate:
+    candidate_id: str
+    bounding_box: BoundingBox
+    score: float
+    rationale: str
+
+
+@dataclass(slots=True, frozen=True)
+class LosslessCropResult:
+    candidate_id: str
+    image_bytes: bytes
+    image_mime_type: str
+    width: int
+    height: int
+    bounding_box: BoundingBox
+
+
+@dataclass(slots=True, frozen=True)
+class RegionTranscriptionResult:
+    candidate_id: str
+    text: str
+    confidence: float
+    rationale: str
+
+
+@dataclass(slots=True, frozen=True)
+class ProviderRegionOcrResult:
+    provider_name: str
+    text: str
+    confidence: float
+    rationale: str
+    normalized_text: str
+    error_message: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class CandidateOcrMatrix:
+    candidate: RegionCandidate
+    crop: LosslessCropResult | None
+    provider_results: list[ProviderRegionOcrResult]
+    crop_error: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class RefereeDecision:
+    final_text: str
+    confidence: float
+    rationale: str
+    selected_candidate_id: str | None
+    selected_provider_name: str | None
+    disagreeing_providers: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class FieldDecisionOutcome:
+    field_key: str
+    expected_text: str
+    actual_text: str
+    confidence: float
+    status: VerificationStatus
+    matched_rule: str
+    decision_reason: str
+    comparison_rule: ComparisonRule
+    selected_candidate_id: str | None
+    selected_provider_name: str | None
+    bounding_box: BoundingBox | None
+    ocr_raw_text: str | None = None
+    llm_corrected_text: str | None = None
+    disagreeing_providers: list[str] = field(default_factory=list)
+    provider_results: list[ProviderRegionOcrResult] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class PromptManifestEntry:
+    name: str
+    path: str
+    version: str
+    sha256: str
+
+
+@dataclass(slots=True, frozen=True)
+class FieldAgentExecution:
+    field_plan: AgentFieldPlan
+    candidate_attempts: list[list[RegionCandidate]]
+    candidate_matrices: list[CandidateOcrMatrix]
+    decision: FieldDecisionOutcome
+    manager_notes: str | None = None
+    stage_metric_payloads: list[dict[str, object]] = field(default_factory=list)

@@ -47,4 +47,5 @@ class TaskPayload(BaseModel):
     error: VerificationErrorPayload | None = None
     transcription: dict[str, object] | None = None
     verification: dict[str, object] | None = None
+    consensusTranscription: dict[str, object] | None = None
     report: dict[str, object] | None = None

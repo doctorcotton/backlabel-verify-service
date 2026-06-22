@@ -140,6 +140,50 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
             headers={"X-Trace-Id": task.trace_id},
         )
 
+    @router.post("/agent-verifications", status_code=202)
+    async def submit_agent_verification_task(
+        file: UploadFile = File(...),
+        expectedFields: str = Form(...),
+        documentId: str | None = Form(default=None),
+        debug: bool = Form(default=False),
+    ) -> JSONResponse:
+        _ensure_agent_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
+        task = await service.submit_agent_verification_task(
+            filename=file.filename or "uploaded-file",
+            file_bytes=await file.read(),
+            content_type=file.content_type,
+            expected_fields=_parse_expected_fields(expectedFields),
+            document_id=documentId,
+            debug=debug,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={"taskId": task.task_id, "traceId": task.trace_id},
+            headers={"X-Trace-Id": task.trace_id},
+        )
+
+    @router.post("/consensus-transcriptions", status_code=202)
+    async def submit_consensus_transcription_task(
+        file: UploadFile = File(...),
+        documentId: str | None = Form(default=None),
+        templateId: str | None = Form(default=None),
+        debug: bool = Form(default=False),
+    ) -> JSONResponse:
+        _ensure_consensus_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
+        task = await service.submit_consensus_transcription_task(
+            filename=file.filename or "uploaded-file",
+            file_bytes=await file.read(),
+            content_type=file.content_type,
+            document_id=documentId,
+            template_id=templateId,
+            debug=debug,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={"taskId": task.task_id, "traceId": task.trace_id},
+            headers={"X-Trace-Id": task.trace_id},
+        )
+
     return router
 
 
@@ -177,6 +221,7 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
         ),
         transcription=_serialize_transcription(task),
         verification=_serialize_verification(task),
+        consensusTranscription=_serialize_consensus_transcription(task),
     ).model_dump()
     if task.report is not None:
         payload["report"] = {
@@ -262,6 +307,26 @@ def _parse_expected_fields(payload: str) -> list[ExpectedFieldInput]:
         except (KeyError, TypeError, ValueError) as error:
             raise HTTPException(status_code=400, detail=f"expectedFields 项格式非法: {error}") from error
     return items
+
+
+def _ensure_consensus_upload_supported(*, filename: str, content_type: str | None) -> None:
+    normalized_content_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if normalized_content_type in {"image/png", "image/jpeg", "image/jpg"}:
+        return
+    lower_filename = filename.lower()
+    if lower_filename.endswith(".png") or lower_filename.endswith(".jpg") or lower_filename.endswith(".jpeg"):
+        return
+    raise HTTPException(status_code=400, detail="共识转写当前仅支持 PNG/JPG 单页图片")
+
+
+def _ensure_agent_verification_upload_supported(*, filename: str, content_type: str | None) -> None:
+    normalized_content_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if normalized_content_type in {"image/png", "image/jpeg", "image/jpg"}:
+        return
+    lower_filename = filename.lower()
+    if lower_filename.endswith(".png") or lower_filename.endswith(".jpg") or lower_filename.endswith(".jpeg"):
+        return
+    raise HTTPException(status_code=400, detail="agent_vlm_only 当前仅支持 PNG/JPG 单页图片")
 
 
 def _serialize_transcription(task: VerificationTask) -> dict[str, object] | None:
@@ -355,5 +420,59 @@ def _serialize_verification(task: VerificationTask) -> dict[str, object] | None:
                 ),
             }
             for item in task.verification.items
+        ],
+    }
+
+
+def _serialize_consensus_transcription(task: VerificationTask) -> dict[str, object] | None:
+    if task.consensus_transcription is None:
+        return None
+    return {
+        "summary": {
+            "totalBlockCount": task.consensus_transcription.summary.total_block_count,
+            "agreedBlockCount": task.consensus_transcription.summary.agreed_block_count,
+            "reviewBlockCount": task.consensus_transcription.summary.review_block_count,
+            "providerNames": task.consensus_transcription.summary.provider_names,
+        },
+        "fullText": task.consensus_transcription.full_text,
+        "blocks": [
+            {
+                "blockId": block.block_id,
+                "blockType": block.block_type,
+                "bbox": {
+                    "left": block.bounding_box.left,
+                    "top": block.bounding_box.top,
+                    "width": block.bounding_box.width,
+                    "height": block.bounding_box.height,
+                },
+                "finalText": block.final_text,
+                "consensusStatus": block.consensus_status.value,
+                "recheckCount": block.recheck_count,
+                "candidates": [
+                    {
+                        "providerName": candidate.provider_name,
+                        "round": candidate.round_index,
+                        "text": candidate.text,
+                        "confidence": candidate.confidence,
+                        "normalizedText": candidate.normalized_text,
+                    }
+                    for candidate in block.candidates
+                ],
+            }
+            for block in task.consensus_transcription.blocks
+        ],
+        "reviewItems": [
+            {
+                "blockId": item.block_id,
+                "reason": item.reason,
+                "focusBbox": {
+                    "left": item.focus_bounding_box.left,
+                    "top": item.focus_bounding_box.top,
+                    "width": item.focus_bounding_box.width,
+                    "height": item.focus_bounding_box.height,
+                },
+                "providerDisagreements": item.provider_disagreements,
+            }
+            for item in task.consensus_transcription.review_items
         ],
     }
