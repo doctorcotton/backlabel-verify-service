@@ -272,8 +272,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
         stage_metric_payloads: list[dict[str, object]] = []
         decision_holder: dict[str, Any] = {"decision": None}
 
-        @function_tool
-        async def locate_field_region() -> _LocateToolOutput:
+        async def locate_field_region_impl() -> _LocateToolOutput:
             """定位当前字段最可能出现的候选区域，只返回区域框与候选说明。"""
 
             if candidate_by_id:
@@ -323,15 +322,20 @@ class OpenAiAgentsFieldWorkflowRuntime:
                         bbox=self._serialize_bbox(candidate.bounding_box),
                     )
                     for candidate in candidate_by_id.values()
-                ]
-            )
+                    ]
+                )
 
         @function_tool
-        async def parallel_region_ocr(candidate_ids: list[str]) -> _ParallelOcrToolOutput:
+        async def locate_field_region() -> _LocateToolOutput:
+            """定位当前字段最可能出现的候选区域，只返回区域框与候选说明。"""
+
+            return await locate_field_region_impl()
+
+        async def parallel_region_ocr_impl(candidate_ids: list[str]) -> _ParallelOcrToolOutput:
             """对指定候选区域做无损裁图，并把每个区域并行送给全部 OCR provider。"""
 
             if not candidate_by_id:
-                await locate_field_region()
+                await locate_field_region_impl()
             if not candidate_ids:
                 candidate_ids = list(candidate_by_id.keys())
             payloads: list[_ParallelOcrCandidatePayload] = []
@@ -364,11 +368,16 @@ class OpenAiAgentsFieldWorkflowRuntime:
             return _ParallelOcrToolOutput(candidates=payloads)
 
         @function_tool
-        async def referee_field(candidate_ids: list[str] | None = None) -> _RefereeToolOutput:
+        async def parallel_region_ocr(candidate_ids: list[str]) -> _ParallelOcrToolOutput:
+            """对指定候选区域做无损裁图，并把每个区域并行送给全部 OCR provider。"""
+
+            return await parallel_region_ocr_impl(candidate_ids)
+
+        async def referee_field_impl(candidate_ids: list[str] | None = None) -> _RefereeToolOutput:
             """对已识别候选做最终择优裁判，不接触 expected text。"""
 
             if not matrix_by_candidate_id:
-                await parallel_region_ocr([])
+                await parallel_region_ocr_impl([])
             selected_matrices = [
                 matrix_by_candidate_id[candidate_id]
                 for candidate_id in (candidate_ids or list(matrix_by_candidate_id.keys()))
@@ -399,6 +408,12 @@ class OpenAiAgentsFieldWorkflowRuntime:
                 disagreeingProviders=decision.disagreeing_providers,
             )
 
+        @function_tool
+        async def referee_field(candidate_ids: list[str] | None = None) -> _RefereeToolOutput:
+            """对已识别候选做最终择优裁判，不接触 expected text。"""
+
+            return await referee_field_impl(candidate_ids)
+
         manager_agent = Agent(
             name="Field Manager Agent",
             instructions=self._prompt_registry.render("agent_manager"),
@@ -421,7 +436,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
         manager_result = await Runner.run(manager_agent, manager_input, max_turns=6)
         manager_output = manager_result.final_output
         if decision_holder["decision"] is None:
-            await referee_field(list(matrix_by_candidate_id.keys()))
+            await referee_field_impl(list(matrix_by_candidate_id.keys()))
         decision = decision_holder["decision"]
         if decision is None:
             raise RuntimeError(f"字段 {field_plan.field_key} 未生成最终裁判")
