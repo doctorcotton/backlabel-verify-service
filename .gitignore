@@ -5,3 +5,7 @@ __pycache__/
 .DS_Store
 **/.DS_Store
 .env.agents.local
+
+# 本地 Illustrator 源稿（873MB+），服务不处理 .ai，仅作上游归档
+标签原始稿件/
+*.ai
