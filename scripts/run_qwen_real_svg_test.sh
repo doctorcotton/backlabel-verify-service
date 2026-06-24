@@ -8,6 +8,7 @@ if [[ -z "${QWEN_API_KEY:-}" ]]; then
   exit 1
 fi
 
+export PYTHONUNBUFFERED="${PYTHONUNBUFFERED:-1}"
 export RUN_REAL_FILE="${RUN_REAL_FILE:-1}"
 export OPENAI_API_KEY="${QWEN_API_KEY}"
 export OPENAI_BASE_URL="${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}"

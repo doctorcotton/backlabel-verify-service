@@ -222,6 +222,28 @@ async def test_paddle_ocr_only_runner_projects_lines_and_emits_raw_ocr_artifact(
     }
 
 
+async def test_paddle_ocr_then_llm_runner_streams_field_progress_when_debug_enabled(capsys) -> None:
+    runner_cls = getattr(pipeline_runners, "PaddleOcrThenLlmRunner", None)
+    assert runner_cls is not None
+
+    runner = runner_cls(
+        ocr_provider=StubOcrProvider(),
+        text_post_processor=StubTextPostProcessor(),
+    )
+    context = _build_context()
+    context.pipeline_profile = PipelineProfile.OCR_THEN_LLM
+    context.debug = True
+
+    await runner.run(context)
+
+    captured = capsys.readouterr().out
+    assert "[pipeline] OCR 开始" in captured
+    assert "[pipeline] OCR 完成，共 1 个字段" in captured
+    assert "[pipeline] [1/1] ingredients 开始" in captured
+    assert "[pipeline] [1/1] ingredients 完成" in captured
+    assert "[pipeline] 视觉后处理完成" in captured
+
+
 async def test_paddle_ocr_then_llm_runner_reuses_single_ocr_call() -> None:
     runner_cls = getattr(pipeline_runners, "PaddleOcrThenLlmRunner", None)
 

@@ -12,6 +12,11 @@ from backlabel_verify_service.domain.verification import project_text_lines_to_e
 BLOCK_TEXT_CONFIDENCE_THRESHOLD = 0.85
 
 
+def _stream_pipeline_progress(context: PipelineContext, message: str) -> None:
+    if context.debug:
+        print(message, flush=True)
+
+
 def _stage_metric(stage_name: str, provider_name: str, started_at: float) -> StageMetric:
     return StageMetric(
         stage_name=stage_name,
@@ -140,6 +145,8 @@ class PaddleOcrThenLlmRunner:
             self.providers.append(self._block_ocr_provider.provider_name)
 
     async def run(self, context: PipelineContext) -> PipelineRunResult:
+        _stream_pipeline_progress(context, "[pipeline] OCR 开始")
+        ocr_started_at = perf_counter()
         ocr_stage_result = await _run_ocr_stage(
             context=context,
             ocr_provider=self._ocr_provider,
@@ -147,10 +154,21 @@ class PaddleOcrThenLlmRunner:
             block_cropper=self._block_cropper,
             block_ocr_provider=self._block_ocr_provider,
         )
+        field_items = list(ocr_stage_result["extraction_items"])
+        ocr_duration_ms = (perf_counter() - ocr_started_at) * 1000
+        _stream_pipeline_progress(
+            context,
+            f"[pipeline] OCR 完成，共 {len(field_items)} 个字段 ({ocr_duration_ms:.0f}ms)",
+        )
 
         post_process_started_at = perf_counter()
         extraction_items: list[CanonicalExtractionItem] = []
-        for item in ocr_stage_result["extraction_items"]:
+        if field_items:
+            _stream_pipeline_progress(context, f"[pipeline] 视觉后处理开始，共 {len(field_items)} 个字段")
+        for index, item in enumerate(field_items, start=1):
+            progress = f"[{index}/{len(field_items)}]"
+            _stream_pipeline_progress(context, f"[pipeline] {progress} {item.field_key} 开始")
+            field_started_at = perf_counter()
             ocr_raw_text = item.ocr_raw_text or item.text
             processed = await self._text_post_processor.process(
                 field_key=item.field_key,
@@ -159,6 +177,11 @@ class PaddleOcrThenLlmRunner:
                 evidence_bbox=item.evidence_bbox,
                 context=context,
                 recognized_lines=ocr_stage_result["recognized_lines"],
+            )
+            field_duration_ms = (perf_counter() - field_started_at) * 1000
+            _stream_pipeline_progress(
+                context,
+                f"[pipeline] {progress} {item.field_key} 完成 ({field_duration_ms:.0f}ms)",
             )
             extraction_items.append(
                 replace(
@@ -169,6 +192,12 @@ class PaddleOcrThenLlmRunner:
                     source_stage="post_process",
                     llm_corrected_text=processed.text,
                 )
+            )
+        if field_items:
+            post_process_duration_ms = (perf_counter() - post_process_started_at) * 1000
+            _stream_pipeline_progress(
+                context,
+                f"[pipeline] 视觉后处理完成 ({post_process_duration_ms:.0f}ms)",
             )
 
         stage_artifacts = list(ocr_stage_result["stage_artifacts"])
