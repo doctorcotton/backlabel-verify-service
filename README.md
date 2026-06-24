@@ -218,17 +218,34 @@ cp .env.agents.example .env.agents.local
 
 这样可以把 `manager/referee` agent 的配置和 `vllm/kimi/qwen` OCR provider 的配置拆开管理，不和通用 `OPENAI_*` 混在一起。
 
-### agent_vlm_only 逐字识别评测
+### agent_vlm_only：测试集 vs 测评集
+
+仓库将 **代码测试集** 与 **prompt 测评集** 分开维护：
+
+| | 测试集 | 测评集 |
+|---|---|---|
+| 路径 | `tests/fixtures/agent_vlm_verbatim/` | `eval/agent_vlm_verbatim/` |
+| 目的 | 测核对内核、指标聚合、manifest schema | 测 prompt / 真实 VLM 识别质量 |
+| 样本 | 可合成、可占位图（stub 回放） | **真实背标，人工维护** |
+| 运行 | CI pytest | 本地手动脚本 |
 
 ```bash
-# stub eval（CI 默认，不依赖真实 VLM）
-uv run pytest tests/test_agent_vlm_verbatim_eval.py -k stub -q
+# 测试集（CI 默认，不依赖真实 VLM）
+uv run pytest tests/test_agent_vlm_verbatim_eval.py -q
 
-# live eval（本地 vLLM / agent 环境）
-RUN_LIVE_VLM=1 AGENT_MANAGER_API_KEY=你的key uv run pytest -m live_vlm tests/ -q -s
+# 测评集（prompt 评测，需配置 .env.agents.local）
+cp .env.agents.example .env.agents.local
+./scripts/run_agent_vlm_prompt_eval.sh
 ```
 
-stub 套件验证 dataset schema、verification kernel 与聚合指标；live 套件使用真实 `agent_vlm_only` runtime 输出识别与核对报告，便于对比 prompt manifest digest。
+测评集维护说明见 `eval/agent_vlm_verbatim/README.md`。日常维护 **PNG + sample JSON** 配对样本：
+
+```bash
+# samples/{slug}.png + samples/{slug}.sample.json
+./scripts/compile_eval_manifest.sh
+```
+
+可选：若手头有 SVG + 契约 bbox，仍可用 `ingest_svg_eval_sample.sh` 生成 PNG 后导出 sample JSON。
 
 ## OCR / MinerU / 真实样本调试
 

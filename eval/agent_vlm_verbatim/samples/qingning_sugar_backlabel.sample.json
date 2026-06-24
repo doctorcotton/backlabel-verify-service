@@ -1,0 +1,101 @@
+{
+  "sampleSlug": "qingning_sugar_backlabel",
+  "imageFile": "qingning_sugar_backlabel.png",
+  "tags": [
+    "qingning",
+    "sugar_version"
+  ],
+  "fields": [
+    {
+      "fieldKey": "ingredients",
+      "expectedText": "配料：水、白砂糖、食用葡萄糖、青柠檬浓缩汁、维生素B6、烟酰胺、食\n用盐、氯化钾、葡萄糖酸锌、柠檬酸、柠檬酸钠、冰醋酸、三氯蔗糖、食用",
+      "goldenVisibleText": "配料：水、白砂糖、食用葡萄糖、青柠檬浓缩汁、维生素B6、烟酰胺、食\n用盐、氯化钾、葡萄糖酸锌、柠檬酸、柠檬酸钠、冰醋酸、三氯蔗糖、食用",
+      "comparisonRule": "verbatim_match",
+      "expectedStatus": "PASS",
+      "goldenBoundingBox": {
+        "left": 3170,
+        "top": 1957,
+        "width": 695,
+        "height": 87
+      }
+    },
+    {
+      "fieldKey": "nutrition_label_column",
+      "expectedText": "——糖\n钠\n维生素B6\n烟酸（烟酰\n）\n锌",
+      "goldenVisibleText": "——糖\n钠\n维生素B6\n烟酸（烟酰\n）\n锌",
+      "comparisonRule": "verbatim_match",
+      "expectedStatus": "PASS",
+      "goldenBoundingBox": {
+        "left": 3532,
+        "top": 318,
+        "width": 119,
+        "height": 249
+      }
+    },
+    {
+      "fieldKey": "nutrition_main_table",
+      "expectedText": "项目 每100mL NRV%\n能量 80kJ 1%\n蛋白质 0g 0%\n脂肪 0g 0%\n——饱和脂肪 0g 0%\n碳水化合物 0g 0%",
+      "goldenVisibleText": "项目 每100mL NRV%\n能量 80kJ 1%\n蛋白质 0g 0%\n脂肪 0g 0%\n——饱和脂肪 0g 0%\n碳水化合物 0g 0%",
+      "comparisonRule": "verbatim_match",
+      "expectedStatus": "PASS",
+      "goldenBoundingBox": {
+        "left": 3182,
+        "top": 258,
+        "width": 431,
+        "height": 280
+      }
+    },
+    {
+      "fieldKey": "nutrition_nrv",
+      "expectedText": "1%\n8%\n8%\n4%",
+      "goldenVisibleText": "1%\n8%\n8%\n4%",
+      "comparisonRule": "verbatim_match",
+      "expectedStatus": "PASS",
+      "goldenBoundingBox": {
+        "left": 3808,
+        "top": 317,
+        "width": 61,
+        "height": 267
+      }
+    },
+    {
+      "fieldKey": "nutrition_value_column",
+      "expectedText": "4.7g\n24mg\n0.11mg\n胺1.1mg\n0.40mg",
+      "goldenVisibleText": "4.7g\n24mg\n0.11mg\n胺1.1mg\n0.40mg",
+      "comparisonRule": "verbatim_match",
+      "expectedStatus": "PASS",
+      "goldenBoundingBox": {
+        "left": 3664,
+        "top": 318,
+        "width": 121,
+        "height": 207
+      }
+    },
+    {
+      "fieldKey": "promo_copy",
+      "expectedText": "购买标有“扫码赢4\n元红包”的600mL 外\n星人电解质水，微信扫描盖内二维码将有机会获得“4元/2元/1\n元/0.3元红包券”。扫码后页面显示红包券金额即为中奖，领\n券后购买第二瓶(同活动)，24小时内扫第二瓶盖内码红包到账\n；扫码后页面显示“感谢品尝”，则未中奖；中奖领券后需在\n24小时内兑换，逾期视为自动放弃。活动期间，每个瓶盖仅\n可扫码一次。活动时间：自20\n25年10月15日至2026年12月31日\n。本次活动总数量2.7亿瓶，综合\n中奖率为20%。奖品具体兑换规则\n扫码进入活动详情页了解，活动\n咨询电话400-818-0032\n*本活动设置4元/2元/1元/0.3元红\n包券，4元为最高奖额。",
+      "goldenVisibleText": "购买标有“扫码赢4\n元红包”的600mL 外\n星人电解质水，微信扫描盖内二维码将有机会获得“4元/2元/1\n元/0.3元红包券”。扫码后页面显示红包券金额即为中奖，领\n券后购买第二瓶(同活动)，24小时内扫第二瓶盖内码红包到账\n；扫码后页面显示“感谢品尝”，则未中奖；中奖领券后需在\n24小时内兑换，逾期视为自动放弃。活动期间，每个瓶盖仅\n可扫码一次。活动时间：自20\n25年10月15日至2026年12月31日\n。本次活动总数量2.7亿瓶，综合\n中奖率为20%。奖品具体兑换规则\n扫码进入活动详情页了解，活动\n咨询电话400-818-0032\n*本活动设置4元/2元/1元/0.3元红\n包券，4元为最高奖额。",
+      "comparisonRule": "verbatim_match",
+      "expectedStatus": "PASS",
+      "goldenBoundingBox": {
+        "left": 3195,
+        "top": 698,
+        "width": 655,
+        "height": 566
+      }
+    },
+    {
+      "fieldKey": "standard_and_storage",
+      "expectedText": "产品标准号：Q/YQSL 0006S·委托方：元气森林（北京）食品科技集团有限公司·地\n址：北京市朝阳区霄云路38号6层601室·服务热线：400-818-0032·受委托方：元气\n森林（安徽）饮料有限公司（工厂代码：AH）·地址：安徽省滁州市琅琊区经济开\n发区雷桥路2号·食品生产许可证编号：SC10634110205217·产地：安徽省滁州市·\n受委托方：元气森林（江苏）饮料有限公司（工厂代码：JS）·地址：江苏省苏州市\n太仓市东仓北路199号·食品生产许可证编号：\nSC10632058503755·产地：江苏省苏州市·受委托\n方：元气森林（湖北）饮料有限公司（工厂代码：\nHB）·地址：湖北省咸宁市金桂大道2015号·食品生\n产许可证编号：SC10642120250321·产地：湖北省\n咸宁市·受委托方：陕西中富饮料有限公司（工厂代\n码：SX）·地址：陕西省西咸新区泾河新城永乐镇泾\n晨路与泾干二街十字东北角·食品生产许可证编号：\nSC10661990508319 ·产地：陕西省西安市·具体生\n产单位详见生产日期后字母代码·贮存条件：请置于\n阴凉干燥处，避免阳光直晒及高温，禁止加热或冷\n冻。如有少量沉淀，为电解质成分，属正常现象，请\n放心饮用。本品冷藏风味更佳，开盖后请及时饮用。\n^每瓶（以600毫升计）葡萄糖含量达到3g，含钠离\n子、钾离子、锌离子、氯离子总量达到300mg，产品\n中B族维生素包含烟酰胺和维生素B6。",
+      "goldenVisibleText": "产品标准号：Q/YQSL 0006S·委托方：元气森林（北京）食品科技集团有限公司·地\n址：北京市朝阳区霄云路38号6层601室·服务热线：400-818-0032·受委托方：元气\n森林（安徽）饮料有限公司（工厂代码：AH）·地址：安徽省滁州市琅琊区经济开\n发区雷桥路2号·食品生产许可证编号：SC10634110205217·产地：安徽省滁州市·\n受委托方：元气森林（江苏）饮料有限公司（工厂代码：JS）·地址：江苏省苏州市\n太仓市东仓北路199号·食品生产许可证编号：\nSC10632058503755·产地：江苏省苏州市·受委托\n方：元气森林（湖北）饮料有限公司（工厂代码：\nHB）·地址：湖北省咸宁市金桂大道2015号·食品生\n产许可证编号：SC10642120250321·产地：湖北省\n咸宁市·受委托方：陕西中富饮料有限公司（工厂代\n码：SX）·地址：陕西省西咸新区泾河新城永乐镇泾\n晨路与泾干二街十字东北角·食品生产许可证编号：\nSC10661990508319 ·产地：陕西省西安市·具体生\n产单位详见生产日期后字母代码·贮存条件：请置于\n阴凉干燥处，避免阳光直晒及高温，禁止加热或冷\n冻。如有少量沉淀，为电解质成分，属正常现象，请\n放心饮用。本品冷藏风味更佳，开盖后请及时饮用。\n^每瓶（以600毫升计）葡萄糖含量达到3g，含钠离\n子、钾离子、锌离子、氯离子总量达到300mg，产品\n中B族维生素包含烟酰胺和维生素B6。",
+      "comparisonRule": "verbatim_match",
+      "expectedStatus": "PASS",
+      "goldenBoundingBox": {
+        "left": 3170,
+        "top": 2059,
+        "width": 704,
+        "height": 884
+      }
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "sampleSlug": "baola_bear_npj_classic_v2",
+  "imageFile": "baola_bear_npj_classic_v2.png",
+  "tags": [
+    "baola_bear",
+    "milk_foam_wine",
+    "classic_original",
+    "alcoholic"
+  ],
+  "fields": [
+    {
+      "fieldKey": "shelf_life",
+      "expectedText": "保质期：12个月\n生产日期和保质期到期日见罐底",
+      "goldenBoundingBox": {
+        "left": 0,
+        "top": 0,
+        "width": 1,
+        "height": 1
+      }
+    },
+    {
+      "fieldKey": "product_type",
+      "expectedText": "宝拉熊 奶泡酒（经典原味）含气配制酒",
+      "goldenBoundingBox": {
+        "left": 0,
+        "top": 0,
+        "width": 1,
+        "height": 1
+      }
+    },
+    {
+      "fieldKey": "ingredients",
+      "expectedText": "●配料：水、白砂糖、果葡糖浆、伏特加、二氧化碳、全脂乳粉（≥1.0%）、乳酸菌发酵原液(乳酸菌饮料 非活菌型)、羧甲基纤维素钠、果胶、乳酸、柠檬酸、柠檬酸钠、三氯蔗糖、食用香精\n●致敏原信息：含乳制品",
+      "goldenBoundingBox": {
+        "left": 0,
+        "top": 0,
+        "width": 1,
+        "height": 1
+      }
+    },
+    {
+      "fieldKey": "standard_and_storage",
+      "expectedText": "●产品标准号：Q/YQSL 0031S\n●委托方：相信年轻人（北京）食品有限公司\n●服务热线：400-066-0582\n●地址：北京市朝阳区豆各庄黄厂西路1号C4栋二层2329\n●受委托方：湖北奥瑞金饮料工业有限公司（工厂代码：XN）\n●地址：湖北省咸宁市咸宁经济开发区长江产业园\n●食品生产许可证编号：SC10642120100035\n●产地：湖北省咸宁市\n●贮存条件：置于阴凉干燥处，避免阳光直晒及高温储存。少量沉淀为乳蛋白，属于正常现象。\n*指全脂乳粉的奶源来自新西兰牧场。\n本易拉罐为可回收材质\nLG-BLX-NPJ-YW-330-ZH-2.0",
+      "goldenBoundingBox": {
+        "left": 0,
+        "top": 0,
+        "width": 1,
+        "height": 1
+      }
+    },
+    {
+      "fieldKey": "health_warning",
+      "expectedText": "温馨提示：本品含酒精，未成年人、孕妇、驾驶人员、酒精过敏者不建议饮用。过量饮酒有害健康。",
+      "goldenBoundingBox": {
+        "left": 0,
+        "top": 0,
+        "width": 1,
+        "height": 1
+      }
+    }
+  ]
+}

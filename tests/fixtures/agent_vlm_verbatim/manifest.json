@@ -1,0 +1,90 @@
+[
+  {
+    "sampleId": "typo_fail",
+    "imagePath": "tests/fixtures/agent_vlm_verbatim/samples/typo_fail.png",
+    "fieldKey": "ingredients",
+    "goldenVisibleText": "饮用水，白砂唐",
+    "expectedText": "饮用水，白砂糖",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 10, "top": 20, "width": 180, "height": 28},
+    "tags": ["typo", "shape_similar"]
+  },
+  {
+    "sampleId": "extra_char_fail",
+    "imagePath": "tests/fixtures/agent_vlm_verbatim/samples/extra_char_fail.png",
+    "fieldKey": "net_content",
+    "goldenVisibleText": "净含量：600mLL",
+    "expectedText": "净含量：600mL",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 12, "top": 24, "width": 176, "height": 26},
+    "tags": ["extra_char"]
+  },
+  {
+    "sampleId": "missing_char_fail",
+    "imagePath": "tests/fixtures/agent_vlm_verbatim/samples/missing_char_fail.png",
+    "fieldKey": "storage",
+    "goldenVisibleText": "请冷藏保",
+    "expectedText": "请冷藏保存",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 14, "top": 28, "width": 188, "height": 30},
+    "tags": ["missing_char"]
+  },
+  {
+    "sampleId": "wrong_symbol_fail",
+    "imagePath": "tests/fixtures/agent_vlm_verbatim/samples/wrong_symbol_fail.png",
+    "fieldKey": "spec",
+    "goldenVisibleText": "规格(500mL]",
+    "expectedText": "规格(500mL)",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 18, "top": 32, "width": 170, "height": 24},
+    "tags": ["wrong_symbol"]
+  },
+  {
+    "sampleId": "newline_fail",
+    "imagePath": "tests/fixtures/agent_vlm_verbatim/samples/newline_fail.png",
+    "fieldKey": "promo_copy",
+    "goldenVisibleText": "扫码领券\n第二瓶半价",
+    "expectedText": "扫码领券第二瓶半价",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 20, "top": 36, "width": 210, "height": 42},
+    "tags": ["newline_error"]
+  },
+  {
+    "sampleId": "provider_dispute_fail",
+    "imagePath": "tests/fixtures/agent_vlm_verbatim/samples/provider_dispute_fail.png",
+    "fieldKey": "ingredients",
+    "goldenVisibleText": "饮用水，白砂唐",
+    "expectedText": "饮用水，白砂糖",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "FAIL",
+    "goldenBoundingBox": {"left": 22, "top": 40, "width": 182, "height": 28},
+    "tags": ["multi_provider_disagreement", "typo"]
+  },
+  {
+    "sampleId": "blurry_review",
+    "imagePath": "tests/fixtures/agent_vlm_verbatim/samples/blurry_review.png",
+    "fieldKey": "shelf_life",
+    "goldenVisibleText": "保质期：12个月",
+    "expectedText": "保质期：18个月",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "REVIEW",
+    "goldenBoundingBox": {"left": 24, "top": 44, "width": 168, "height": 24},
+    "tags": ["blurry", "review"]
+  },
+  {
+    "sampleId": "pass_long_copy",
+    "imagePath": "tests/fixtures/agent_vlm_verbatim/samples/blurry_review.png",
+    "fieldKey": "ingredients",
+    "goldenVisibleText": "配料：水、白砂糖、食用葡萄糖",
+    "expectedText": "配料：水、白砂糖、食用葡萄糖",
+    "comparisonRule": "verbatim_match",
+    "expectedStatus": "PASS",
+    "goldenBoundingBox": {"left": 26, "top": 48, "width": 240, "height": 80},
+    "tags": ["pass", "long_copy"]
+  }
+]

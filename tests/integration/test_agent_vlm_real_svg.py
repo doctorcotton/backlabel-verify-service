@@ -16,7 +16,7 @@ elif not (os.getenv("AGENT_MANAGER_API_KEY") or os.getenv("OPENAI_API_KEY")):
 else:
     pytestmark = [pytest.mark.live_vlm, pytest.mark.real_file]
 
-REAL_BACKLABEL_PNG = Path("tests/datasets/agent_vlm_verbatim/samples/real_backlabel.png")
+REAL_BACKLABEL_PNG = Path("eval/agent_vlm_verbatim/samples/qingning_sugar_backlabel.png")
 
 
 @pytest.mark.live_vlm
