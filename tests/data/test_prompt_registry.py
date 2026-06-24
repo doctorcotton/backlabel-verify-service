@@ -47,3 +47,20 @@ def test_build_manifest_digest_changes_when_prompt_set_changes() -> None:
     partial_manifest = registry.build_manifest(["field_locator"])
 
     assert build_manifest_digest(full_manifest) != build_manifest_digest(partial_manifest)
+
+
+def test_block_prompt_registry_builds_expected_prompts() -> None:
+    registry = FilePromptRegistry()
+
+    manifest = registry.build_manifest(
+        ["block_agent_manager", "block_referee", "block_region_ocr"]
+    )
+
+    assert [item.name for item in manifest] == [
+        "block_agent_manager",
+        "block_referee",
+        "block_region_ocr",
+    ]
+    assert "切块" in registry.render("block_agent_manager")
+    assert "跨块补全文字" in registry.render("block_referee")
+    assert "原样输出" in registry.render("block_region_ocr")

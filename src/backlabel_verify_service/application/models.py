@@ -32,6 +32,7 @@ class TaskKind(StrEnum):
     VERIFICATION = "VERIFICATION"
     CONSENSUS_TRANSCRIPTION = "CONSENSUS_TRANSCRIPTION"
     AGENT_VERIFICATION = "AGENT_VERIFICATION"
+    AGENT_BLOCK_VERIFICATION = "AGENT_BLOCK_VERIFICATION"
 
 
 @dataclass(slots=True)
@@ -280,5 +281,78 @@ class FieldAgentExecution:
     candidate_attempts: list[list[RegionCandidate]]
     candidate_matrices: list[CandidateOcrMatrix]
     decision: FieldDecisionOutcome
+    manager_notes: str | None = None
+    stage_metric_payloads: list[dict[str, object]] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class PlannedChunk:
+    chunk_id: str
+    chunk_type: str
+    bounding_box: BoundingBox
+    reading_order: int
+    duplicate_group: str | None = None
+    ignore: bool = False
+    rationale: str = ""
+
+
+@dataclass(slots=True, frozen=True)
+class BlockPlan:
+    chunks: list[PlannedChunk]
+
+
+@dataclass(slots=True, frozen=True)
+class SplitChunkArtifact:
+    chunk_id: str
+    chunk_type: str
+    image_bytes: bytes | None
+    image_mime_type: str
+    width: int
+    height: int
+    bounding_box: BoundingBox
+    reading_order: int
+    duplicate_group: str | None = None
+    ignore: bool = False
+    rationale: str = ""
+    artifact_id: str | None = None
+    storage_pointer: ArtifactStoragePointer | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class ChunkOcrMatrix:
+    chunk: SplitChunkArtifact
+    provider_results: list[ProviderRegionOcrResult]
+
+
+@dataclass(slots=True, frozen=True)
+class ChunkRefereeDecision:
+    final_text: str
+    confidence: float
+    rationale: str
+    selected_provider_name: str | None
+    disagreeing_providers: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class ChunkDecisionOutcome:
+    chunk_id: str
+    chunk_type: str
+    recognized_text: str
+    confidence: float
+    decision_reason: str
+    selected_provider_name: str | None
+    bounding_box: BoundingBox
+    reading_order: int
+    ignore: bool = False
+    disagreeing_providers: list[str] = field(default_factory=list)
+    provider_results: list[ProviderRegionOcrResult] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class BlockAgentExecution:
+    block_plan: BlockPlan
+    split_chunks: list[SplitChunkArtifact]
+    chunk_matrices: list[ChunkOcrMatrix]
+    decisions: list[ChunkDecisionOutcome]
     manager_notes: str | None = None
     stage_metric_payloads: list[dict[str, object]] = field(default_factory=list)

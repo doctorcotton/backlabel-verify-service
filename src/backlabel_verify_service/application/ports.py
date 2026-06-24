@@ -5,7 +5,11 @@ from typing import Protocol
 
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
+    BlockAgentExecution,
+    BlockPlan,
     BlockImageRef,
+    ChunkOcrMatrix,
+    ChunkRefereeDecision,
     CandidateOcrMatrix,
     CroppedBlockImage,
     DocumentConsensusBlock,
@@ -14,11 +18,13 @@ from backlabel_verify_service.application.models import (
     FieldDecisionOutcome,
     LosslessCropResult,
     ParsedDocument,
+    PlannedChunk,
     PreparedSourceDocument,
     PromptManifestEntry,
     ProviderRegionOcrResult,
     RefereeDecision,
     RegionCandidate,
+    SplitChunkArtifact,
     TaskStatus,
     VerificationTask,
     VisionModelRequest,
@@ -160,6 +166,20 @@ class LosslessRegionCropper(Protocol):
     ) -> LosslessCropResult: ...
 
 
+class BlockSplitExecutor(Protocol):
+    provider_name: str
+
+    async def split(
+        self,
+        *,
+        image_bytes: bytes,
+        image_mime_type: str,
+        block_plan: BlockPlan,
+        task_id: str,
+        trace_id: str,
+    ) -> list[SplitChunkArtifact]: ...
+
+
 class VisionModelClient(Protocol):
     provider_name: str
 
@@ -191,6 +211,18 @@ class FieldWorkflowRuntime(Protocol):
     ) -> FieldAgentExecution: ...
 
 
+class BlockWorkflowRuntime(Protocol):
+    async def run_document(
+        self,
+        *,
+        image_bytes: bytes,
+        image_mime_type: str,
+        task_id: str,
+        trace_id: str,
+        debug: bool,
+    ) -> BlockAgentExecution: ...
+
+
 class RefereeAgentGateway(Protocol):
     async def decide(
         self,
@@ -199,6 +231,16 @@ class RefereeAgentGateway(Protocol):
         candidate_matrices: list[CandidateOcrMatrix],
         trace_id: str,
     ) -> RefereeDecision: ...
+
+
+class ChunkRefereeGateway(Protocol):
+    async def decide(
+        self,
+        *,
+        chunk: SplitChunkArtifact,
+        provider_results: list[ProviderRegionOcrResult],
+        trace_id: str,
+    ) -> ChunkRefereeDecision: ...
 
 
 class PromptRegistry(Protocol):
@@ -241,3 +283,28 @@ class TelemetryRecorder(Protocol):
         content_length: int,
     ) -> None: ...
     def render_metrics(self) -> str: ...
+
+
+class TaskLogManager(Protocol):
+    def record(
+        self,
+        *,
+        stage_name: str,
+        event_name: str,
+        status: str,
+        payload: dict[str, object] | None = None,
+        chunk_id: str | None = None,
+        provider_name: str | None = None,
+    ) -> None: ...
+
+    def build_artifact(self) -> bytes: ...
+
+
+class TaskLogManagerFactory(Protocol):
+    def create(
+        self,
+        *,
+        task_id: str,
+        trace_id: str,
+        pipeline_profile: str,
+    ) -> TaskLogManager: ...

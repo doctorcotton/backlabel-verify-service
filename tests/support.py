@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from backlabel_verify_service.application.ports import (
     BlockCropper,
+    BlockWorkflowRuntime,
     FieldWorkflowRuntime,
     OcrProvider,
     StructuredDocumentParser,
@@ -89,6 +90,7 @@ def build_test_service(
     consensus_block_segmenter=None,
     consensus_judge=None,
     field_workflow_runtime: FieldWorkflowRuntime | None = None,
+    block_workflow_runtime: BlockWorkflowRuntime | None = None,
 ) -> VerificationApplicationService:
     return VerificationApplicationService.build_default(
         ocr_provider=ocr_provider or StubPaddleOcrProvider(),
@@ -100,4 +102,5 @@ def build_test_service(
         consensus_block_segmenter=consensus_block_segmenter,
         consensus_judge=consensus_judge,
         field_workflow_runtime=field_workflow_runtime,
+        block_workflow_runtime=block_workflow_runtime,
     )

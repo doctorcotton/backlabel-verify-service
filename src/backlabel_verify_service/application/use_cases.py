@@ -7,6 +7,10 @@ from uuid import uuid4
 
 from backlabel_verify_service.application.models import ParsedDocument
 from backlabel_verify_service.application.models import TaskKind, TaskStatus, VerificationTask
+from backlabel_verify_service.application.agent_block_verification_use_cases import (
+    AgentBlockVerificationExecutionResult,
+    AgentBlockVerifyDocumentUseCase,
+)
 from backlabel_verify_service.application.agent_verification_use_cases import AgentVerificationExecutionResult, AgentVerifyDocumentUseCase
 from backlabel_verify_service.application.consensus_use_cases import ConsensusTranscribeDocumentUseCase
 from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineNotSupportedError, PipelineRegistry
@@ -70,6 +74,8 @@ class VerifyDocumentUseCase:
         verify_transcription_use_case: VerifyTranscriptionUseCase | None = None,
         consensus_transcribe_document_use_case: ConsensusTranscribeDocumentUseCase | None = None,
         agent_verify_document_use_case: AgentVerifyDocumentUseCase | None = None,
+        agent_block_verify_document_use_case: AgentBlockVerifyDocumentUseCase | None = None,
+        extra_pipeline_capabilities: list[dict[str, object]] | None = None,
     ) -> None:
         self._task_repository = task_repository
         self._expected_field_provider = expected_field_provider
@@ -84,6 +90,8 @@ class VerifyDocumentUseCase:
         self._verify_transcription_use_case = verify_transcription_use_case
         self._consensus_transcribe_document_use_case = consensus_transcribe_document_use_case
         self._agent_verify_document_use_case = agent_verify_document_use_case
+        self._agent_block_verify_document_use_case = agent_block_verify_document_use_case
+        self._extra_pipeline_capabilities = list(extra_pipeline_capabilities or [])
 
     async def submit(
         self,
@@ -267,6 +275,43 @@ class VerifyDocumentUseCase:
         await self._queue_task(task)
         return task
 
+    async def submit_agent_block_verification(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        expected_fields: list[ExpectedFieldInput],
+        document_id: str | None,
+        debug: bool,
+    ) -> VerificationTask:
+        task = VerificationTask(
+            task_id=f"task_{uuid4().hex}",
+            trace_id=f"trace_{uuid4().hex}",
+            document_id=document_id,
+            pipeline_profile=PipelineProfile.AGENT_BLOCK_VLM,
+            filename=filename,
+            content_type=content_type,
+            template_id=None,
+            debug=debug,
+            status=TaskStatus.PENDING,
+            task_kind=TaskKind.AGENT_BLOCK_VERIFICATION,
+            expected_fields_input=list(expected_fields),
+        )
+        await self._task_repository.save_task(task)
+        task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
+        task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+        await self._task_repository.update_task(task)
+        self.telemetry_recorder.record_event(
+            "task_submitted",
+            task_id=task.task_id,
+            trace_id=task.trace_id,
+            pipeline_profile=task.pipeline_profile.value,
+            task_kind=task.task_kind.value,
+        )
+        await self._queue_task(task)
+        return task
+
     async def submit_without_dispatch(
         self,
         *,
@@ -360,7 +405,7 @@ class VerifyDocumentUseCase:
         return await self._artifact_index_repository.list_by_task(task_id)
 
     def list_pipeline_capabilities(self) -> list[dict[str, object]]:
-        return self._pipeline_registry.list_capabilities()
+        return self._pipeline_registry.list_capabilities() + list(self._extra_pipeline_capabilities)
 
     async def run_benchmark(
         self,
@@ -441,6 +486,22 @@ class VerifyDocumentUseCase:
         task.artifacts = report.artifacts
 
     async def _run_modern_task(self, task: VerificationTask) -> None:
+        if task.task_kind == TaskKind.AGENT_BLOCK_VERIFICATION:
+            if self._agent_block_verify_document_use_case is None:
+                raise RuntimeError("agent block verify document use case is not configured")
+            source_file_bytes = await self._load_source_file(task)
+            block_execution = await self._agent_block_verify_document_use_case.execute(
+                task_id=task.task_id,
+                filename=task.filename,
+                content_type=task.content_type,
+                source_file_bytes=source_file_bytes,
+                expected_fields=task.expected_fields_input,
+                document_id=task.document_id,
+                debug=task.debug,
+                trace_id=task.trace_id,
+            )
+            await self._persist_agent_block_verification_result(task, block_execution)
+            return
         if task.task_kind == TaskKind.AGENT_VERIFICATION:
             if self._agent_verify_document_use_case is None:
                 raise RuntimeError("agent verify document use case is not configured")
@@ -545,6 +606,28 @@ class VerifyDocumentUseCase:
         self,
         task: VerificationTask,
         execution: AgentVerificationExecutionResult,
+    ) -> None:
+        await self._persist_pipeline_result(
+            task,
+            execution.stage_artifacts,
+            execution.stage_metrics,
+            execution.provider_events,
+        )
+        task.transcription = execution.transcription_result
+        task.verification = execution.verification_result
+        await self._save_artifact(
+            task=task,
+            stage_name="verification_result",
+            provider_name="verification-kernel-v2",
+            content_type="application/json",
+            content=json.dumps(self._serialize_verification_result(task.verification), ensure_ascii=False),
+        )
+        task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
+
+    async def _persist_agent_block_verification_result(
+        self,
+        task: VerificationTask,
+        execution: AgentBlockVerificationExecutionResult,
     ) -> None:
         await self._persist_pipeline_result(
             task,
@@ -751,6 +834,8 @@ class VerifyDocumentUseCase:
                 content_type=artifact.content_type,
                 content=artifact.content,
                 summary=artifact.summary,
+                artifact_id=getattr(artifact, "artifact_id", None),
+                storage_pointer=getattr(artifact, "storage_pointer", None),
             )
 
     async def _save_artifact(
@@ -760,17 +845,22 @@ class VerifyDocumentUseCase:
         stage_name: str,
         provider_name: str,
         content_type: str,
-        content: str | bytes,
+        content: str | bytes | None,
         summary: dict[str, object] | None = None,
+        artifact_id: str | None = None,
+        storage_pointer: ArtifactStoragePointer | None = None,
     ) -> None:
-        artifact_id = f"artifact_{uuid4().hex}"
-        content_bytes = content.encode("utf-8") if isinstance(content, str) else content
-        storage_pointer = await self._artifact_content_store.put_bytes(
-            task_id=task.task_id,
-            artifact_id=artifact_id,
-            content=content_bytes,
-            content_type=content_type,
-        )
+        resolved_artifact_id = artifact_id or f"artifact_{uuid4().hex}"
+        if storage_pointer is None:
+            if content is None:
+                raise ValueError(f"artifact content missing for stage {stage_name}")
+            content_bytes = content.encode("utf-8") if isinstance(content, str) else content
+            storage_pointer = await self._artifact_content_store.put_bytes(
+                task_id=task.task_id,
+                artifact_id=resolved_artifact_id,
+                content=content_bytes,
+                content_type=content_type,
+            )
         artifact_summary: dict[str, object] = {
             "contentLength": storage_pointer.content_length,
             **(summary or {}),
@@ -778,7 +868,7 @@ class VerifyDocumentUseCase:
         if isinstance(content, str):
             artifact_summary["preview"] = content[:120]
         artifact = ArtifactReference(
-            artifact_id=artifact_id,
+            artifact_id=resolved_artifact_id,
             stage_name=stage_name,
             provider_name=provider_name,
             content_type=content_type,

@@ -9,6 +9,7 @@ class PipelineProfile(StrEnum):
     VLM_ONLY = "vlm_only"
     OCR_THEN_LLM = "ocr_then_llm"
     AGENT_VLM_ONLY = "agent_vlm_only"
+    AGENT_BLOCK_VLM = "agent_block_vlm"
 
 
 class VerificationStatus(StrEnum):

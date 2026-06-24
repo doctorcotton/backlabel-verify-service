@@ -147,8 +147,8 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         documentId: str | None = Form(default=None),
         debug: bool = Form(default=False),
     ) -> JSONResponse:
-        _ensure_agent_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
-        task = await service.submit_agent_verification_task(
+        _ensure_agent_block_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
+        task = await service.submit_agent_block_verification_task(
             filename=file.filename or "uploaded-file",
             file_bytes=await file.read(),
             content_type=file.content_type,
@@ -336,6 +336,16 @@ def _ensure_agent_verification_upload_supported(*, filename: str, content_type: 
     if lower_filename.endswith(".png") or lower_filename.endswith(".jpg") or lower_filename.endswith(".jpeg"):
         return
     raise HTTPException(status_code=400, detail="agent_vlm_only 当前仅支持 PNG/JPG 单页图片")
+
+
+def _ensure_agent_block_verification_upload_supported(*, filename: str, content_type: str | None) -> None:
+    normalized_content_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if normalized_content_type in {"image/png", "image/jpeg", "image/jpg"}:
+        return
+    lower_filename = filename.lower()
+    if lower_filename.endswith(".png") or lower_filename.endswith(".jpg") or lower_filename.endswith(".jpeg"):
+        return
+    raise HTTPException(status_code=400, detail="agent_block_vlm 当前仅支持 PNG/JPG 单页图片")
 
 
 def _serialize_transcription(task: VerificationTask) -> dict[str, object] | None:

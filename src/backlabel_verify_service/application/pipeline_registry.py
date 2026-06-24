@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from backlabel_verify_service.application.models import BlockOcrHint, ParsedDocument, PlannedDocumentBlock
-from backlabel_verify_service.domain.models import CanonicalExtractionItem, ExpectedField, PipelineProfile
+from backlabel_verify_service.domain.models import ArtifactStoragePointer, CanonicalExtractionItem, ExpectedField, PipelineProfile
 
 
 @dataclass(slots=True)
@@ -32,9 +32,11 @@ class StageArtifact:
     stage_name: str
     provider_name: str
     content_type: str
-    content: str | bytes
+    content: str | bytes | None = None
     always_include: bool = False
     summary: dict[str, object] = field(default_factory=dict)
+    artifact_id: str | None = None
+    storage_pointer: ArtifactStoragePointer | None = None
 
 
 @dataclass(slots=True)

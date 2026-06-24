@@ -170,6 +170,7 @@ async def test_pipelines_endpoint_and_benchmark_endpoint_return_supported_profil
             {"pipelineProfile": "ocr_only", "providers": ["mock-rasterizer", "mock-roi", "paddleocr-ppocrv5-server"]},
             {"pipelineProfile": "vlm_only", "providers": ["mock-rasterizer", "mock-roi", "mock-vlm"]},
             {"pipelineProfile": "ocr_then_llm", "providers": ["mock-rasterizer", "mock-roi", "paddleocr-ppocrv5-server", "mock-llm"]},
+            {"pipelineProfile": "agent_block_vlm", "providers": ["vllm_a", "vllm_b"]},
         ]
 
         benchmark_response = await client.post(

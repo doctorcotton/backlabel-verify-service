@@ -3,6 +3,7 @@ from __future__ import annotations
 from backlabel_verify_service.application.models import VerificationTask
 from backlabel_verify_service.application.ports import (
     BlockCropper,
+    BlockWorkflowRuntime,
     ConsensusBlockSegmenter,
     ExpectedFieldProvider,
     FieldWorkflowRuntime,
@@ -41,6 +42,7 @@ class VerificationApplicationService:
         region_detector: RegionDetector | None = None,
         lossless_region_cropper: LosslessRegionCropper | None = None,
         field_workflow_runtime: FieldWorkflowRuntime | None = None,
+        block_workflow_runtime: BlockWorkflowRuntime | None = None,
     ) -> "VerificationApplicationService":
         return cls(
             use_case=build_default_verify_use_case(
@@ -57,6 +59,7 @@ class VerificationApplicationService:
                 region_detector=region_detector,
                 lossless_region_cropper=lossless_region_cropper,
                 field_workflow_runtime=field_workflow_runtime,
+                block_workflow_runtime=block_workflow_runtime,
             )
         )
 
@@ -173,6 +176,25 @@ class VerificationApplicationService:
         debug: bool,
     ) -> VerificationTask:
         return await self._use_case.submit_agent_verification(
+            filename=filename,
+            file_bytes=file_bytes,
+            content_type=content_type,
+            expected_fields=expected_fields,
+            document_id=document_id,
+            debug=debug,
+        )
+
+    async def submit_agent_block_verification_task(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        expected_fields: list[ExpectedFieldInput],
+        document_id: str | None,
+        debug: bool,
+    ) -> VerificationTask:
+        return await self._use_case.submit_agent_block_verification(
             filename=filename,
             file_bytes=file_bytes,
             content_type=content_type,
