@@ -118,6 +118,69 @@ async def test_openai_vision_text_post_processor_builds_constrained_prompt_from_
     assert "OCR 已经明确的字符优先保留" in request.system_prompt
 
 
+async def test_openai_vision_text_post_processor_excludes_shelf_life_from_grouped_block() -> None:
+    model_client = StubVisionModelClient()
+    processor = OpenAiVisionTextPostProcessor(
+        model_client=model_client,
+        strategy_resolver=StaticFieldReconstructionStrategyResolver(
+            strategies_by_field={
+                "nutrition_main_table": FieldReconstructionStrategy(
+                    reconstruction_mode=FieldReconstructionMode.BLOCK_GROUP_THEN_VISION,
+                    crop_policy=FieldCropPolicy.GROUPED_BLOCK,
+                    prompt_profile=FieldPromptProfile.TABLE_REWRITE,
+                    preserve_ocr_priority=False,
+                )
+            }
+        ),
+    )
+
+    recognized_lines = [
+        RecognizedTextLine(
+            text="项目 每100mL NRV%",
+            confidence=0.97,
+            provider_name="stub-ocr",
+            bounding_box=BoundingBox(left=12, top=18, width=88, height=10),
+            polygon=((12, 18), (100, 18), (100, 28), (12, 28)),
+        ),
+        RecognizedTextLine(
+            text="能量 80kJ 1%",
+            confidence=0.96,
+            provider_name="stub-ocr",
+            bounding_box=BoundingBox(left=12, top=32, width=72, height=10),
+            polygon=((12, 32), (84, 32), (84, 42), (12, 42)),
+        ),
+        RecognizedTextLine(
+            text="保质期：12个月",
+            confidence=0.95,
+            provider_name="stub-ocr",
+            bounding_box=BoundingBox(left=12, top=90, width=72, height=10),
+            polygon=((12, 90), (84, 90), (84, 100), (12, 100)),
+        ),
+        RecognizedTextLine(
+            text="糖 4.7g 0%",
+            confidence=0.95,
+            provider_name="stub-ocr",
+            bounding_box=BoundingBox(left=160, top=18, width=60, height=10),
+            polygon=((160, 18), (220, 18), (220, 28), (160, 28)),
+        ),
+    ]
+
+    await processor.process(
+        field_key="nutrition_main_table",
+        ocr_text="项目每100mLNRV%",
+        ocr_confidence=0.9,
+        evidence_bbox=BoundingBox(left=8, top=14, width=100, height=34),
+        context=_build_context(),
+        recognized_lines=recognized_lines,
+    )
+
+    assert len(model_client.requests) == 1
+    request = model_client.requests[0]
+    assert "保质期：12个月" not in request.user_prompt
+    assert "排除保质期" in request.user_prompt
+    assert "项目 每100mL NRV%\n能量 80kJ 1%" in request.user_prompt
+
+
 async def test_openai_vision_text_post_processor_uses_grouped_block_text_for_block_group_strategy() -> None:
     model_client = StubVisionModelClient()
     processor = OpenAiVisionTextPostProcessor(

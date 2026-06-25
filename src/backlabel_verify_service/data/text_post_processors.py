@@ -10,6 +10,12 @@ from backlabel_verify_service.application.models import VisionModelRequest
 from backlabel_verify_service.application.ports import VisionModelClient
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
 from backlabel_verify_service.data.openai_compatible_vision_client import OpenAiCompatibleVisionModelClient
+from backlabel_verify_service.domain.field_column_projection import (
+    NutritionColumnRole,
+    filter_lines_within_column_band,
+    infer_nutrition_column_role,
+    looks_like_shelf_life_line,
+)
 from backlabel_verify_service.domain.models import BoundingBox, RecognizedTextLine, TextPostProcessResult
 
 
@@ -174,12 +180,14 @@ class OpenAiVisionTextPostProcessor:
             crop_policy=strategy.crop_policy,
             evidence_bbox=evidence_bbox,
             recognized_lines=recognized_lines,
+            field_key=field_key,
         )
         prompt_ocr_text = self._build_prompt_ocr_text(
             strategy=strategy,
             ocr_text=ocr_text,
             evidence_bbox=resolved_bbox or evidence_bbox,
             recognized_lines=recognized_lines,
+            field_key=field_key,
         )
         system_prompt = self._build_system_prompt(strategy=strategy)
         user_prompt = self._build_user_prompt(
@@ -244,6 +252,7 @@ class OpenAiVisionTextPostProcessor:
             prompt_parts.append("如果 OCR 混入了旁边列、数值列或 NRV 列，请删除这些不属于当前字段的内容。")
         if strategy.prompt_profile == FieldPromptProfile.TABLE_REWRITE:
             prompt_parts.append("如果字段是表格或多行块，请优先保持逐行结构和列顺序。")
+            prompt_parts.append("不要输出保质期、贮存条件、生产单位等表外文字。")
         if strategy.prompt_profile == FieldPromptProfile.LONG_TEXT_REWRITE:
             prompt_parts.append("如果字段是长文本，可修复缺字、断行和明显错字，但不能补充外部常识。")
         return "".join(prompt_parts)
@@ -264,6 +273,7 @@ class OpenAiVisionTextPostProcessor:
             prompt_lines.append(f"块级候选：{prompt_ocr_text or '(空)'}")
         if strategy.prompt_profile == FieldPromptProfile.TABLE_REWRITE:
             prompt_lines.append("请恢复多行表格文本，按图片中的可见行顺序输出。")
+            prompt_lines.append("只保留营养成分表主体，排除保质期和贮存条件等相邻说明。")
         elif strategy.prompt_profile == FieldPromptProfile.LONG_TEXT_REWRITE:
             prompt_lines.append("请只修复可见文本，不要扩写整句。")
         elif strategy.prompt_profile == FieldPromptProfile.CONSTRAINED_REWRITE:
@@ -280,12 +290,14 @@ class OpenAiVisionTextPostProcessor:
         ocr_text: str,
         evidence_bbox: BoundingBox | None,
         recognized_lines: list[RecognizedTextLine],
+        field_key: str,
     ) -> str:
         if strategy.reconstruction_mode != FieldReconstructionMode.BLOCK_GROUP_THEN_VISION:
             return ocr_text
         grouped_text = self._build_grouped_block_text(
             evidence_bbox=evidence_bbox,
             recognized_lines=recognized_lines,
+            field_key=field_key,
         )
         return grouped_text or ocr_text
 
@@ -295,6 +307,7 @@ class OpenAiVisionTextPostProcessor:
         crop_policy: FieldCropPolicy,
         evidence_bbox: BoundingBox | None,
         recognized_lines: list[RecognizedTextLine],
+        field_key: str,
     ) -> BoundingBox | None:
         if crop_policy == FieldCropPolicy.FULL_IMAGE:
             return None
@@ -303,6 +316,7 @@ class OpenAiVisionTextPostProcessor:
         block_lines = self._select_block_lines(
             evidence_bbox=evidence_bbox,
             recognized_lines=recognized_lines,
+            field_key=field_key,
         )
         if not block_lines:
             return evidence_bbox
@@ -313,10 +327,12 @@ class OpenAiVisionTextPostProcessor:
         *,
         evidence_bbox: BoundingBox | None,
         recognized_lines: list[RecognizedTextLine],
+        field_key: str,
     ) -> str:
         block_lines = self._select_block_lines(
             evidence_bbox=evidence_bbox,
             recognized_lines=recognized_lines,
+            field_key=field_key,
         )
         return "\n".join(line.text for line in block_lines if line.text.strip())
 
@@ -325,28 +341,54 @@ class OpenAiVisionTextPostProcessor:
         *,
         evidence_bbox: BoundingBox | None,
         recognized_lines: list[RecognizedTextLine],
+        field_key: str = "",
     ) -> list[RecognizedTextLine]:
         if evidence_bbox is None:
             return sorted(
                 recognized_lines,
                 key=lambda line: (line.bounding_box.top, line.bounding_box.left),
             )
-        padding_x = max(24.0, evidence_bbox.width * 0.15)
-        padding_y = max(18.0, evidence_bbox.height * 0.2)
-        expanded_bbox = BoundingBox(
-            left=evidence_bbox.left - padding_x,
-            top=evidence_bbox.top - padding_y,
-            width=evidence_bbox.width + padding_x * 2,
-            height=evidence_bbox.height + padding_y * 2,
+
+        column_scoped_lines = filter_lines_within_column_band(
+            anchor_bbox=evidence_bbox,
+            recognized_lines=recognized_lines,
         )
-        return [
+        ordered_lines = sorted(
+            column_scoped_lines or recognized_lines,
+            key=lambda item: (item.bounding_box.top, item.bounding_box.left),
+        )
+        anchor_lines = [
             line
-            for line in sorted(
-                recognized_lines,
-                key=lambda item: (item.bounding_box.top, item.bounding_box.left),
-            )
-            if self._intersects(expanded_bbox, line.bounding_box)
+            for line in ordered_lines
+            if self._intersects(evidence_bbox, line.bounding_box)
         ]
+        anchor_line = anchor_lines[0] if anchor_lines else None
+        max_downward_span = max(evidence_bbox.height * 4.5, 96.0)
+        anchor_bottom = evidence_bbox.top + evidence_bbox.height
+        table_field = infer_nutrition_column_role(field_key) == NutritionColumnRole.TABLE
+
+        grouped_lines: list[RecognizedTextLine] = []
+        previous_line: RecognizedTextLine | None = None
+        for line in ordered_lines:
+            if looks_like_shelf_life_line(line.text):
+                continue
+            if line.bounding_box.top > anchor_bottom + max_downward_span:
+                continue
+            if anchor_line is not None and line.bounding_box.top + line.bounding_box.height < anchor_line.bounding_box.top - max(
+                12.0,
+                evidence_bbox.height * 0.35,
+            ):
+                continue
+            if previous_line is not None:
+                gap = line.bounding_box.top - (
+                    previous_line.bounding_box.top + previous_line.bounding_box.height
+                )
+                if gap > max(previous_line.bounding_box.height, line.bounding_box.height) * 2.2:
+                    if table_field or grouped_lines:
+                        break
+            grouped_lines.append(line)
+            previous_line = line
+        return grouped_lines or anchor_lines or ordered_lines[:1]
 
     def _intersects(self, outer_box: BoundingBox, inner_box: BoundingBox) -> bool:
         outer_right = outer_box.left + outer_box.width

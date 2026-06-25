@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from statistics import mean
 
+from backlabel_verify_service.domain.field_column_projection import (
+    filter_lines_for_nutrition_field,
+    infer_nutrition_column_role,
+)
 from backlabel_verify_service.domain.models import (
     BoundingBox,
     CanonicalExtractionItem,
@@ -71,9 +75,22 @@ def project_text_lines_to_extractions(
     extraction_items: list[CanonicalExtractionItem] = []
 
     for expected_field in expected_fields:
+        field_candidates = candidates
+        if infer_nutrition_column_role(expected_field.field_key) is not None:
+            scoped_lines = filter_lines_for_nutrition_field(
+                field_key=expected_field.field_key,
+                recognized_lines=ordered_lines,
+            )
+            if scoped_lines:
+                scoped_candidates = _build_text_candidates(scoped_lines)
+                field_candidates = _prefer_better_candidates(
+                    expected_text=expected_field.expected_text,
+                    primary_candidates=scoped_candidates,
+                    fallback_candidates=candidates,
+                )
         best_candidate = _select_best_matching_candidate(
             expected_text=expected_field.expected_text,
-            candidates=candidates,
+            candidates=field_candidates,
         )
         if best_candidate is None:
             continue
@@ -205,6 +222,38 @@ def _resolve_status(
     if extraction_item.confidence < expected_field.review_confidence_threshold:
         return VerificationStatus.REVIEW, "text_mismatch_but_low_confidence"
     return VerificationStatus.FAIL, "text_mismatch_with_high_confidence"
+
+
+def _prefer_better_candidates(
+    *,
+    expected_text: str,
+    primary_candidates: list[_TextCandidate],
+    fallback_candidates: list[_TextCandidate],
+) -> list[_TextCandidate]:
+    primary_best = _select_best_matching_candidate(
+        expected_text=expected_text,
+        candidates=primary_candidates,
+    )
+    fallback_best = _select_best_matching_candidate(
+        expected_text=expected_text,
+        candidates=fallback_candidates,
+    )
+    if primary_best is None:
+        return fallback_candidates
+    if fallback_best is None:
+        return primary_candidates
+
+    primary_score = SequenceMatcher(
+        a=normalize_text(expected_text),
+        b=normalize_text(primary_best.text),
+    ).ratio()
+    fallback_score = SequenceMatcher(
+        a=normalize_text(expected_text),
+        b=normalize_text(fallback_best.text),
+    ).ratio()
+    if primary_score + 0.03 >= fallback_score:
+        return primary_candidates
+    return fallback_candidates
 
 
 def _select_best_matching_candidate(

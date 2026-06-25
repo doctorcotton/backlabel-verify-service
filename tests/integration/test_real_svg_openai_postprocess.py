@@ -8,16 +8,13 @@ from difflib import SequenceMatcher
 import pytest
 
 from backlabel_verify_service.application.service import VerificationApplicationService
+from backlabel_verify_service.data.field_reconstruction_recipes import (
+    REAL_SVG_BACKLABEL_TEMPLATE_ID,
+    build_default_field_reconstruction_strategy_resolver,
+)
 from backlabel_verify_service.data.layout_aware_ocr_provider import LayoutAwareOcrProvider
 from backlabel_verify_service.data.paddle_ocr_provider import PaddleOcrProvider
-from backlabel_verify_service.data.text_post_processors import (
-    FieldCropPolicy,
-    FieldPromptProfile,
-    FieldReconstructionMode,
-    FieldReconstructionStrategy,
-    OpenAiVisionTextPostProcessor,
-    StaticFieldReconstructionStrategyResolver,
-)
+from backlabel_verify_service.data.text_post_processors import OpenAiVisionTextPostProcessor
 from backlabel_verify_service.domain.models import ComparisonRule, ExpectedField, PipelineProfile, VerificationItem
 from backlabel_verify_service.domain.verification import normalize_text
 
@@ -63,7 +60,7 @@ async def test_real_svg_openai_postprocess_reports_field_level_results() -> None
             base_url=os.getenv("OPENAI_BASE_URL") or "http://127.0.0.1:8787/v1",
             model=os.getenv("OPENAI_MODEL") or "gpt-5.5",
             api_mode="chat_completions",
-            strategy_resolver=_build_single_sample_recipe(),
+            strategy_resolver=build_default_field_reconstruction_strategy_resolver(),
         ),
     )
     task = await service.submit_task_without_dispatch(
@@ -72,7 +69,7 @@ async def test_real_svg_openai_postprocess_reports_field_level_results() -> None
         content_type="image/svg+xml",
         document_id="real-svg-openai-postprocess",
         pipeline_profile=PipelineProfile.OCR_THEN_LLM,
-        template_id=None,
+        template_id=REAL_SVG_BACKLABEL_TEMPLATE_ID,
         debug=True,
     )
     await service.run_task(task.task_id)
@@ -109,44 +106,6 @@ async def test_real_svg_openai_postprocess_reports_field_level_results() -> None
     _assert_single_sample_recipe_behavior(items_by_key)
 
 
-def _build_single_sample_recipe() -> StaticFieldReconstructionStrategyResolver:
-    # 单样本专项配方只存在于测试侧，不进入默认生产装配。
-    return StaticFieldReconstructionStrategyResolver(
-        strategies_by_field={
-            "nutrition_value_column": FieldReconstructionStrategy(
-                reconstruction_mode=FieldReconstructionMode.OCR_PASSTHROUGH,
-                crop_policy=FieldCropPolicy.FIELD_EVIDENCE,
-                prompt_profile=FieldPromptProfile.DEFAULT,
-                preserve_ocr_priority=True,
-            ),
-            "nutrition_label_column": FieldReconstructionStrategy(
-                reconstruction_mode=FieldReconstructionMode.OCR_THEN_VISION_CONSTRAINED_REWRITE,
-                crop_policy=FieldCropPolicy.FIELD_EVIDENCE,
-                prompt_profile=FieldPromptProfile.CONSTRAINED_REWRITE,
-                preserve_ocr_priority=True,
-            ),
-            "nutrition_main_table": FieldReconstructionStrategy(
-                reconstruction_mode=FieldReconstructionMode.BLOCK_GROUP_THEN_VISION,
-                crop_policy=FieldCropPolicy.GROUPED_BLOCK,
-                prompt_profile=FieldPromptProfile.TABLE_REWRITE,
-                preserve_ocr_priority=False,
-            ),
-            "promo_copy": FieldReconstructionStrategy(
-                reconstruction_mode=FieldReconstructionMode.OCR_THEN_VISION_CONSTRAINED_REWRITE,
-                crop_policy=FieldCropPolicy.FIELD_EVIDENCE,
-                prompt_profile=FieldPromptProfile.CONSTRAINED_REWRITE,
-                preserve_ocr_priority=True,
-            ),
-            "standard_and_storage": FieldReconstructionStrategy(
-                reconstruction_mode=FieldReconstructionMode.OCR_THEN_VISION_REWRITE,
-                crop_policy=FieldCropPolicy.FIELD_EVIDENCE,
-                prompt_profile=FieldPromptProfile.LONG_TEXT_REWRITE,
-                preserve_ocr_priority=False,
-            ),
-        }
-    )
-
-
 def _classify_diagnostic(item: VerificationItem) -> str:
     if item.field_key == "nutrition_main_table":
         return "ocr_needs_layout_grouping"
@@ -160,6 +119,9 @@ def _classify_diagnostic(item: VerificationItem) -> str:
 
 
 def _assert_single_sample_recipe_behavior(items_by_key: dict[str, VerificationItem]) -> None:
+    ingredients = items_by_key["ingredients"]
+    assert ingredients.actual_text == ingredients.ocr_raw_text
+
     nutrition_value_column = items_by_key["nutrition_value_column"]
     assert nutrition_value_column.actual_text == nutrition_value_column.ocr_raw_text
     assert "胺1.1mg" in nutrition_value_column.actual_text
@@ -171,6 +133,7 @@ def _assert_single_sample_recipe_behavior(items_by_key: dict[str, VerificationIt
     nutrition_main_table = items_by_key["nutrition_main_table"]
     assert "NRV%" in nutrition_main_table.actual_text
     assert nutrition_main_table.actual_text.count("\n") >= 2
+    assert "保质期" not in nutrition_main_table.actual_text
 
     promo_copy = items_by_key["promo_copy"]
     assert len(normalize_text(promo_copy.actual_text)) <= len(normalize_text(promo_copy.expected_text)) + 8
