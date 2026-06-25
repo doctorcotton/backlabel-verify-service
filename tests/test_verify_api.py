@@ -161,7 +161,11 @@ async def test_verify_flow_returns_async_task_and_queryable_result() -> None:
         assert 'backlabel_verify_task_queue_total{pipeline_profile="ocr_then_llm",status="queued"} 1.0' in metrics_response.text
 
 
-async def test_pipelines_endpoint_and_benchmark_endpoint_return_supported_profiles() -> None:
+async def test_pipelines_endpoint_and_benchmark_endpoint_return_supported_profiles(monkeypatch) -> None:
+    # 这条断言只校验默认能力面，先屏蔽本机额外 provider 环境变量避免结果漂移。
+    monkeypatch.delenv("AGENT_OCR_PROVIDER_SPECS", raising=False)
+    monkeypatch.delenv("KIMI_API_KEY", raising=False)
+    monkeypatch.delenv("QWEN_API_KEY", raising=False)
     transport = ASGITransport(app=create_app(service=build_test_service()))
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         pipelines_response = await client.get("/api/v1/pipelines")
