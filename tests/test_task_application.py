@@ -3,6 +3,10 @@ import asyncio
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
 from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.data.adaptive_block_ocr_provider import AdaptiveBlockOcrProvider
+from backlabel_verify_service.data.text_post_processors import (
+    MockTextPostProcessor,
+    OpenAiVisionTextPostProcessor,
+)
 from backlabel_verify_service.domain.models import (
     BoundingBox,
     ComparisonRule,
@@ -130,6 +134,26 @@ def test_build_default_uses_adaptive_block_ocr_provider_for_pdf_fallback() -> No
 
     assert isinstance(ocr_runner._block_ocr_provider, AdaptiveBlockOcrProvider)
     assert isinstance(llm_runner._block_ocr_provider, AdaptiveBlockOcrProvider)
+
+
+def test_build_default_keeps_mock_post_processor_without_explicit_opt_in(monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key-for-test")
+    monkeypatch.delenv("BACKLABEL_ENABLE_DEFAULT_VISION_POST_PROCESSOR", raising=False)
+
+    service = VerificationApplicationService.build_default()
+
+    llm_runner = service._use_case._pipeline_registry._runners[PipelineProfile.OCR_THEN_LLM]
+    assert isinstance(llm_runner._text_post_processor, MockTextPostProcessor)
+
+
+def test_build_default_uses_openai_post_processor_after_explicit_opt_in(monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key-for-test")
+    monkeypatch.setenv("BACKLABEL_ENABLE_DEFAULT_VISION_POST_PROCESSOR", "1")
+
+    service = VerificationApplicationService.build_default()
+
+    llm_runner = service._use_case._pipeline_registry._runners[PipelineProfile.OCR_THEN_LLM]
+    assert isinstance(llm_runner._text_post_processor, OpenAiVisionTextPostProcessor)
 
 
 async def test_submit_transcription_task_returns_transcription_result() -> None:

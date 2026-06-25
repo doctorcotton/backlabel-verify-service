@@ -52,7 +52,8 @@ from backlabel_verify_service.data.pipeline_runners import MockVlmOnlyRunner, Pa
 from backlabel_verify_service.data.prompt_registry import FilePromptRegistry
 from backlabel_verify_service.data.source_document_preprocessor import ResvgSourceDocumentPreprocessor
 from backlabel_verify_service.data.svg_contract_ocr_provider import SvgContractAwareOcrProvider
-from backlabel_verify_service.data.text_post_processors import MockTextPostProcessor
+from backlabel_verify_service.data.field_reconstruction_recipes import build_default_field_reconstruction_strategy_resolver
+from backlabel_verify_service.data.text_post_processors import MockTextPostProcessor, OpenAiVisionTextPostProcessor
 from backlabel_verify_service.observability.telemetry import InMemoryTelemetryRecorder
 from backlabel_verify_service.application.task_log_manager import JsonlTaskLogManagerFactory
 
@@ -101,7 +102,7 @@ def build_default_verify_use_case(
     resolved_source_document_preprocessor = source_document_preprocessor or ResvgSourceDocumentPreprocessor()
     resolved_structured_document_parser = structured_document_parser or MineruStructuredDocumentParser()
     resolved_block_cropper = block_cropper or PillowBlockCropper()
-    resolved_text_post_processor = text_post_processor or MockTextPostProcessor()
+    resolved_text_post_processor = text_post_processor or _build_default_text_post_processor()
     resolved_lossless_region_cropper = lossless_region_cropper or PillowLosslessRegionCropper()
     prompt_registry = FilePromptRegistry()
     resolved_region_detector = region_detector or OpenAiRegionDetector(
@@ -198,3 +199,29 @@ def build_default_verify_use_case(
     )
     job_dispatcher.bind_handler(use_case.run)
     return use_case
+
+
+def _build_default_text_post_processor() -> TextPostProcessor:
+    import os
+
+    # 默认装配保持稳定可预测，只有显式打开开关才启用真实视觉后处理。
+    if not _is_enabled(os.getenv("BACKLABEL_ENABLE_DEFAULT_VISION_POST_PROCESSOR")):
+        return MockTextPostProcessor()
+
+    api_key = os.getenv("OPENAI_API_KEY") or os.getenv("QWEN_API_KEY")
+    if not api_key:
+        return MockTextPostProcessor()
+    return OpenAiVisionTextPostProcessor(
+        api_key=api_key,
+        base_url=os.getenv("OPENAI_BASE_URL") or os.getenv("QWEN_BASE_URL"),
+        model=os.getenv("OPENAI_MODEL") or os.getenv("QWEN_MODEL"),
+        api_mode=os.getenv("OPENAI_API_MODE") or os.getenv("QWEN_API_MODE") or "chat_completions",
+        timeout_seconds=float(os.getenv("OPENAI_TIMEOUT_SECONDS") or os.getenv("QWEN_TIMEOUT_SECONDS") or "120"),
+        strategy_resolver=build_default_field_reconstruction_strategy_resolver(),
+    )
+
+
+def _is_enabled(raw_value: str | None) -> bool:
+    if raw_value is None:
+        return False
+    return raw_value.strip().lower() in {"1", "true", "yes", "on"}
