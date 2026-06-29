@@ -64,6 +64,16 @@ class _StubRefereeGateway:
         return self._decision
 
 
+class _FailingRefereeGateway:
+    def __init__(self, message: str = "field_referee 输出不是合法 JSON: 空响应") -> None:
+        self._message = message
+        self.calls: list[dict[str, object]] = []
+
+    async def decide(self, **kwargs) -> RefereeDecision:
+        self.calls.append(kwargs)
+        raise RuntimeError(self._message)
+
+
 @pytest.fixture
 def field_plan() -> AgentFieldPlan:
     return AgentFieldPlan(field_key="net_content")
@@ -224,3 +234,26 @@ async def test_field_decision_skips_referee_when_providers_agree_on_raw_text(fie
     assert referee.calls == []
     assert outcome.recognized_text == "净含量：600mL"
     assert outcome.decision_reason == "provider_consensus_selected:2:0.95"
+
+
+async def test_field_decision_falls_back_when_referee_raises(field_plan: AgentFieldPlan) -> None:
+    referee = _FailingRefereeGateway()
+    service = FieldDecisionService(referee_gateway=referee)
+
+    outcome = await service.decide(
+        field_plan=field_plan,
+        candidate_matrices=[
+            _matrix(
+                provider_results=[
+                    _provider("vllm_a", "净含量：500mL"),
+                    _provider("vllm_b", "净含量：600mL", confidence=0.99),
+                ]
+            )
+        ],
+        trace_id="trace-test",
+    )
+
+    assert len(referee.calls) == 1
+    assert outcome.recognized_text == "净含量：600mL"
+    assert outcome.decision_reason.startswith("referee_fallback:")
+    assert outcome.selected_provider_name == "vllm_b"

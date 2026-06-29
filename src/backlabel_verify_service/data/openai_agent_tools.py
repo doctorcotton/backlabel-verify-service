@@ -10,6 +10,8 @@ from PIL import Image
 from pydantic import BaseModel, ValidationError
 
 from backlabel_verify_service.application.models import AgentFieldPlan, RegionCandidate
+from backlabel_verify_service.data.openai_json_compat import ensure_json_prompt_for_dashscope, is_dashscope_base_url
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.domain.models import BoundingBox
 
 
@@ -34,6 +36,7 @@ class _OpenAiResponsesVisionRuntime:
         self._api_mode = api_mode or os.getenv("AGENT_OPENAI_API_MODE") or os.getenv("OPENAI_API_MODE") or "responses"
         self._disable_thinking = self._resolve_disable_thinking()
 
+    @traceable_stage("field_vision_json", run_type="llm")
     async def generate_json(
         self,
         *,
@@ -45,6 +48,7 @@ class _OpenAiResponsesVisionRuntime:
         json_schema: dict[str, object],
         image_detail: str = "original",
     ) -> str:
+        bind_run_metadata(model=self._model, json_schema_name=json_schema_name, stage_name="field_vision_json")
         # 统一把视觉模型调用收口到这里，便于后续切 base_url / mode / timeout。
         if not self._api_key:
             raise RuntimeError("缺少 AGENT_MANAGER_API_KEY / OPENAI_API_KEY，无法启用字段定位")
@@ -60,6 +64,11 @@ class _OpenAiResponsesVisionRuntime:
         )
         encoded = base64.b64encode(image_bytes).decode("ascii")
         image_url = f"data:{image_mime_type};base64,{encoded}"
+        system_prompt, user_prompt = ensure_json_prompt_for_dashscope(
+            base_url=self._base_url,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+        )
         try:
             # 兼容两种 OpenAI 接口形态，但对上层保持同一个“返回 JSON 文本”的契约。
             if self._api_mode == "chat_completions":
@@ -116,50 +125,182 @@ class _OpenAiResponsesVisionRuntime:
         except APITimeoutError as error:
             raise TimeoutError(f"agent_vlm_only 模型请求超时，已等待 {self._timeout_seconds} 秒") from error
 
+    @traceable_stage("field_vision_json", run_type="llm")
+    async def generate_json_text(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        json_schema_name: str,
+        json_schema: dict[str, object],
+    ) -> str:
+        bind_run_metadata(model=self._model, json_schema_name=json_schema_name, stage_name="field_vision_json_text")
+        if not self._api_key:
+            raise RuntimeError("缺少 AGENT_MANAGER_API_KEY / OPENAI_API_KEY，无法启用字段裁判")
+        try:
+            from openai import APITimeoutError, AsyncOpenAI
+        except ImportError as error:
+            raise RuntimeError("缺少 openai 依赖，无法启用 agent_vlm_only") from error
+
+        client = AsyncOpenAI(
+            api_key=self._api_key,
+            base_url=self._base_url,
+            timeout=self._timeout_seconds,
+        )
+        system_prompt, user_prompt = ensure_json_prompt_for_dashscope(
+            base_url=self._base_url,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+        )
+        try:
+            if self._api_mode == "chat_completions":
+                request_kwargs: dict[str, object] = {
+                    "model": self._model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": json_schema_name,
+                            "schema": json_schema,
+                            "strict": True,
+                        },
+                    },
+                }
+                if self._disable_thinking:
+                    request_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+                completion = await client.chat.completions.create(**request_kwargs)
+                return completion.choices[0].message.content or ""
+            response = await client.responses.create(
+                model=self._model,
+                input=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": [{"type": "input_text", "text": user_prompt}]},
+                ],
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": json_schema_name,
+                        "schema": json_schema,
+                        "strict": True,
+                    }
+                },
+            )
+            return response.output_text
+        except APITimeoutError as error:
+            raise TimeoutError(f"agent_vlm_only 模型请求超时，已等待 {self._timeout_seconds} 秒") from error
+
     def _resolve_disable_thinking(self) -> bool:
         configured = (os.getenv("AGENT_DISABLE_THINKING") or "").strip().lower()
         if configured in {"1", "true", "yes", "on"}:
             return True
         if configured in {"0", "false", "no", "off"}:
             return False
-        return "moonshot.cn" in self._base_url
+        return "moonshot.cn" in self._base_url or is_dashscope_base_url(self._base_url)
+
+
+def _resolve_vision_api_mode(*, base_url: str, configured_mode: str) -> str:
+    if is_dashscope_base_url(base_url) and configured_mode == "responses":
+        return "chat_completions"
+    return configured_mode
+
+
+def _read_agent_env(prefix: str, suffix: str) -> str:
+    value = os.getenv(f"{prefix}_{suffix}", "").strip()
+    if value:
+        return value
+    if prefix == "AGENT_REFEREE":
+        fallback = os.getenv(f"AGENT_MANAGER_{suffix}", "").strip()
+        if fallback:
+            return fallback
+    return os.getenv(f"OPENAI_{suffix}", "").strip()
 
 
 def build_manager_vision_runtime() -> _OpenAiResponsesVisionRuntime:
     # 字段定位与 manager agent 共用 AGENT_MANAGER_*，再回退 OPENAI_*。
-    def _read(suffix: str) -> str:
-        value = os.getenv(f"AGENT_MANAGER_{suffix}", "").strip()
-        if value:
-            return value
-        return os.getenv(f"OPENAI_{suffix}", "").strip()
-
-    api_mode = _read("API_MODE") or os.getenv("AGENT_OPENAI_API_MODE") or os.getenv("OPENAI_API_MODE") or "responses"
-    raw_timeout = _read("TIMEOUT_SECONDS")
+    base_url = _read_agent_env("AGENT_MANAGER", "BASE_URL") or "https://api.openai.com/v1"
+    api_mode = _read_agent_env("AGENT_MANAGER", "API_MODE") or os.getenv("AGENT_OPENAI_API_MODE") or os.getenv("OPENAI_API_MODE") or "responses"
+    raw_timeout = _read_agent_env("AGENT_MANAGER", "TIMEOUT_SECONDS")
     timeout_seconds = float(raw_timeout) if raw_timeout else None
     return _OpenAiResponsesVisionRuntime(
-        api_key=_read("API_KEY") or None,
-        base_url=_read("BASE_URL") or None,
-        model=_read("MODEL") or None,
+        api_key=_read_agent_env("AGENT_MANAGER", "API_KEY") or None,
+        base_url=base_url,
+        model=_read_agent_env("AGENT_MANAGER", "MODEL") or None,
         timeout_seconds=timeout_seconds,
-        api_mode=api_mode,
+        api_mode=_resolve_vision_api_mode(base_url=base_url, configured_mode=api_mode),
     )
+
+
+def build_referee_vision_runtime() -> _OpenAiResponsesVisionRuntime:
+    base_url = _read_agent_env("AGENT_REFEREE", "BASE_URL") or "https://api.openai.com/v1"
+    api_mode = _read_agent_env("AGENT_REFEREE", "API_MODE") or os.getenv("AGENT_OPENAI_API_MODE") or os.getenv("OPENAI_API_MODE") or "responses"
+    raw_timeout = _read_agent_env("AGENT_REFEREE", "TIMEOUT_SECONDS")
+    timeout_seconds = float(raw_timeout) if raw_timeout else None
+    return _OpenAiResponsesVisionRuntime(
+        api_key=_read_agent_env("AGENT_REFEREE", "API_KEY") or None,
+        base_url=base_url,
+        model=_read_agent_env("AGENT_REFEREE", "MODEL") or None,
+        timeout_seconds=timeout_seconds,
+        api_mode=_resolve_vision_api_mode(base_url=base_url, configured_mode=api_mode),
+    )
+
+
+_FIELD_KEY_LOCATION_HINTS: dict[str, str] = {
+    "product_type": "定位中文品名/产品类型行，不要框选英文 slogan 或装饰 logo。",
+    "nutrition_nrv": "定位营养成分表 NRV 数值列，不要只框列标题 NRV%。",
+    "nutrition_value_column": "定位营养成分表数值列，不要框列标题。",
+    "nutrition_label_column": "定位营养成分表项目名称列。",
+    "nutrition_main_table": "定位完整营养成分表主体区域。",
+    "ingredients": "定位完整配料段落，包含配料前缀和致敏原信息。",
+    "promo_copy": "定位完整促销/活动文案段落，不要只框标题行。",
+    "standard_and_storage": "定位产品标准号、委托方、地址、贮存条件等完整说明块。",
+    "shelf_life": "定位保质期与生产日期说明区域。",
+    "health_warning": "定位健康警示/饮酒提示文案区域。",
+}
+
+_LONG_TEXT_FIELD_KEYS = frozenset({"ingredients", "promo_copy", "standard_and_storage"})
+
+
+def build_field_location_user_prompt(
+    *,
+    field_key: str,
+    max_candidates: int,
+    attempt_index: int,
+) -> str:
+    lines = [
+        f"字段名：{field_key}",
+        f"最多返回 {max_candidates} 个候选框。",
+        f"当前是第 {attempt_index} 次定位。",
+        "所有坐标请返回相对于整张图的 0 到 1 归一化数值。",
+    ]
+    hint = _FIELD_KEY_LOCATION_HINTS.get(field_key)
+    if hint:
+        lines.append(hint)
+    if field_key in _LONG_TEXT_FIELD_KEYS:
+        lines.append("这是长文本字段，候选框必须覆盖完整可见段落。")
+    return "\n".join(lines)
 
 
 class OpenAiRegionDetector:
     provider_name = "field-locator-tool"
-    _DETECT_MAX_SIDE = 1600
+    _DETECT_MAX_SIDE = 2400
 
     def __init__(
         self,
         runtime: _OpenAiResponsesVisionRuntime | None = None,
         *,
         system_prompt: str | None = None,
+        detect_max_side: float | None = None,
     ) -> None:
         self._runtime = runtime or build_manager_vision_runtime()
         self._system_prompt = system_prompt or (
             "你是包装背标区域定位助手。只返回候选框，不返回字段值。请找出最可能包含该字段文本的区域。"
         )
+        self._detect_max_side = detect_max_side or self._DETECT_MAX_SIDE
 
+    @traceable_stage("field_region_detect", run_type="tool")
     async def detect(
         self,
         *,
@@ -169,6 +310,11 @@ class OpenAiRegionDetector:
         max_candidates: int,
         attempt_index: int,
     ) -> list[RegionCandidate]:
+        bind_run_metadata(
+            field_key=field_plan.field_key,
+            max_candidates=max_candidates,
+            attempt_index=attempt_index,
+        )
         # 区域检测阶段严格只产出候选框，不允许在这里泄漏字段最终值。
         detection_image_bytes, detection_image_mime_type = self._build_detection_preview(
             image_bytes=image_bytes,
@@ -176,11 +322,10 @@ class OpenAiRegionDetector:
         )
         payload_text = await self._runtime.generate_json(
             system_prompt=self._system_prompt,
-            user_prompt=(
-                f"字段名：{field_plan.field_key}\n"
-                f"最多返回 {max_candidates} 个候选框。\n"
-                f"当前是第 {attempt_index} 次定位。\n"
-                "所有坐标请返回相对于整张图的 0 到 1 归一化数值。"
+            user_prompt=build_field_location_user_prompt(
+                field_key=field_plan.field_key,
+                max_candidates=max_candidates,
+                attempt_index=attempt_index,
             ),
             image_bytes=detection_image_bytes,
             image_mime_type=detection_image_mime_type,
@@ -240,10 +385,10 @@ class OpenAiRegionDetector:
         # detect 只吃布局，不必把接近 4K 的整图原样发给模型。
         image = Image.open(io.BytesIO(image_bytes))
         longest_side = max(image.width, image.height)
-        if longest_side <= self._DETECT_MAX_SIDE:
+        if longest_side <= self._detect_max_side:
             return image_bytes, image_mime_type
 
-        scale = self._DETECT_MAX_SIDE / float(longest_side)
+        scale = self._detect_max_side / float(longest_side)
         resized = image.resize(
             (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
             Image.Resampling.LANCZOS,

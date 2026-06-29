@@ -9,6 +9,7 @@ from backlabel_verify_service.application.models import (
     ProviderRegionOcrResult,
 )
 from backlabel_verify_service.application.ports import RefereeAgentGateway
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 
 
 @dataclass(slots=True, frozen=True)
@@ -24,6 +25,7 @@ class FieldDecisionService:
     def __init__(self, referee_gateway: RefereeAgentGateway | None = None) -> None:
         self._referee_gateway = referee_gateway
 
+    @traceable_stage("field_decide", run_type="chain")
     async def decide(
         self,
         *,
@@ -31,6 +33,7 @@ class FieldDecisionService:
         candidate_matrices: list[CandidateOcrMatrix],
         trace_id: str,
     ) -> FieldDecisionOutcome:
+        bind_run_metadata(trace_id=trace_id, field_key=field_plan.field_key)
         ranked_candidates = self._rank_candidates(candidate_matrices)
         if not ranked_candidates:
             return FieldDecisionOutcome(
@@ -46,11 +49,29 @@ class FieldDecisionService:
         top_candidate = ranked_candidates[0]
         has_disagreement = self._has_disagreement(top_candidate.matrix.provider_results)
         if has_disagreement and self._referee_gateway is not None:
-            referee_decision = await self._referee_gateway.decide(
-                field_plan=field_plan,
-                candidate_matrices=candidate_matrices,
-                trace_id=trace_id,
-            )
+            try:
+                referee_decision = await self._referee_gateway.decide(
+                    field_plan=field_plan,
+                    candidate_matrices=candidate_matrices,
+                    trace_id=trace_id,
+                )
+            except RuntimeError as error:
+                final_text = top_candidate.agreed_text.strip()
+                return FieldDecisionOutcome(
+                    field_key=field_plan.field_key,
+                    recognized_text=final_text,
+                    confidence=top_candidate.best_provider_result.confidence,
+                    decision_reason=f"referee_fallback:{error}",
+                    selected_candidate_id=top_candidate.matrix.candidate.candidate_id,
+                    selected_provider_name=top_candidate.best_provider_result.provider_name,
+                    bounding_box=(
+                        top_candidate.matrix.crop.bounding_box
+                        if top_candidate.matrix.crop is not None
+                        else top_candidate.matrix.candidate.bounding_box
+                    ),
+                    disagreeing_providers=[],
+                    provider_results=top_candidate.matrix.provider_results,
+                )
             final_text = referee_decision.final_text.strip()
             selected_matrix = self._select_matrix_by_candidate_id(candidate_matrices, referee_decision.selected_candidate_id)
             selected_bbox = selected_matrix.crop.bounding_box if selected_matrix is not None and selected_matrix.crop is not None else (

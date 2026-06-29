@@ -10,6 +10,8 @@ from uuid import uuid4
 import httpx
 
 from backlabel_verify_service.application.models import VisionModelRequest, VisionModelResponse
+from backlabel_verify_service.data.openai_json_compat import ensure_json_prompt_for_dashscope
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +46,9 @@ class OpenAiCompatibleVisionModelClient:
         self._image_url_base = (image_url_base or os.getenv("OPENAI_IMAGE_URL_BASE") or "").rstrip("/")
         self._image_url_directory = image_url_directory or os.getenv("OPENAI_IMAGE_URL_DIRECTORY") or ""
 
+    @traceable_stage("provider_ocr", run_type="llm")
     async def generate_json(self, request: VisionModelRequest) -> VisionModelResponse:
+        bind_run_metadata(provider_name=self.provider_name, model=self._model, stage_name="provider_ocr")
         if not self._api_key:
             raise RuntimeError("缺少 OPENAI_API_KEY，无法启用视觉模型")
         image_input = self._build_image_input(
@@ -142,6 +146,11 @@ class OpenAiCompatibleVisionModelClient:
         request: VisionModelRequest,
         image_input: dict[str, str],
     ) -> dict[str, object]:
+        system_prompt, user_prompt = ensure_json_prompt_for_dashscope(
+            base_url=self._base_url,
+            system_prompt=request.system_prompt,
+            user_prompt=request.user_prompt,
+        )
         image_payload: dict[str, str] = {"url": image_input["image_url"]}
         if image_input.get("detail"):
             image_payload["detail"] = image_input["detail"]
@@ -150,14 +159,14 @@ class OpenAiCompatibleVisionModelClient:
             "messages": [
                 {
                     "role": "system",
-                    "content": request.system_prompt,
+                    "content": system_prompt,
                 },
                 {
                     "role": "user",
                     "content": [
                         {
                             "type": "text",
-                            "text": request.user_prompt,
+                            "text": user_prompt,
                         },
                         {
                             "type": "image_url",

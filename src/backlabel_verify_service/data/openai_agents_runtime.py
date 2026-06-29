@@ -20,6 +20,16 @@ from backlabel_verify_service.application.models import (
     VisionModelRequest,
 )
 from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
+from backlabel_verify_service.data.openai_json_compat import (
+    ensure_json_prompt_for_dashscope,
+    is_dashscope_base_url,
+    strip_json_markdown_fences,
+)
+from backlabel_verify_service.data.openai_agent_tools import (
+    _LONG_TEXT_FIELD_KEYS,
+    build_referee_vision_runtime,
+)
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.application.ports import (
     LosslessRegionCropper,
     PromptRegistry,
@@ -76,6 +86,58 @@ class _RefereeAgentOutput(_RefereeToolOutput):
     pass
 
 
+_FIELD_REFEREE_JSON_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "finalText": {"type": "string"},
+        "confidence": {"type": "number"},
+        "rationale": {"type": "string"},
+        "selectedCandidateId": {"type": "string"},
+        "selectedProviderName": {"type": "string"},
+        "disagreeingProviders": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+    "required": ["finalText", "confidence", "rationale", "disagreeingProviders"],
+    "additionalProperties": False,
+}
+
+
+def _parse_referee_agent_output(output: object) -> _RefereeAgentOutput:
+    if isinstance(output, _RefereeAgentOutput):
+        return output
+    if isinstance(output, str):
+        normalized_text = strip_json_markdown_fences(output)
+        if not normalized_text:
+            raise RuntimeError("field_referee 输出不是合法 JSON: 空响应")
+        try:
+            payload: dict[str, object] = json.loads(normalized_text)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"field_referee 输出不是合法 JSON: {error}") from error
+    elif isinstance(output, dict):
+        payload = output
+    else:
+        raise RuntimeError("field_referee 输出类型不合法")
+
+    normalized = {
+        "finalText": payload.get("finalText")
+        or payload.get("selectedText")
+        or payload.get("text")
+        or "",
+        "confidence": payload.get("confidence", 0.5),
+        "rationale": payload.get("rationale") or payload.get("reason") or "",
+        "selectedCandidateId": payload.get("selectedCandidateId") or payload.get("selected_candidate_id"),
+        "selectedProviderName": payload.get("selectedProviderName")
+        or payload.get("selectedProvider")
+        or payload.get("selected_provider_name"),
+        "disagreeingProviders": payload.get("disagreeingProviders")
+        or payload.get("disagreeing_providers")
+        or [],
+    }
+    return _RefereeAgentOutput.model_validate(normalized)
+
+
 @dataclass(slots=True, frozen=True)
 class _AgentModelConfig:
     api_key: str
@@ -129,6 +191,8 @@ class AgentRuntimeFactory:
         base_url = _read("BASE_URL") or "https://api.openai.com/v1"
         model = _read("MODEL") or "gpt-5.5"
         api_mode = _read("API_MODE") or "responses"
+        if is_dashscope_base_url(base_url) and api_mode == "responses":
+            api_mode = "chat_completions"
         raw_timeout = _read("TIMEOUT_SECONDS")
         try:
             timeout_seconds = float(raw_timeout or "60")
@@ -153,6 +217,7 @@ class OpenAiAgentsRefereeGateway:
         self._prompt_registry = prompt_registry
         self._model_config = model_config
 
+    @traceable_stage("field_referee_decide", run_type="llm")
     async def decide(
         self,
         *,
@@ -160,22 +225,36 @@ class OpenAiAgentsRefereeGateway:
         candidate_matrices: list[CandidateOcrMatrix],
         trace_id: str,
     ) -> RefereeDecision:
-        Agent, Runner, ModelSettings = self._import_agents()
-        agent = Agent(
-            name="Field Referee Agent",
-            instructions=self._prompt_registry.render("field_referee"),
-            model=self._build_model(),
-            model_settings=ModelSettings(
-                parallel_tool_calls=False,
-                metadata={
-                    "task_trace_id": trace_id,
-                    "agent_role": "field_referee",
-                    "field_key": field_plan.field_key,
-                },
-            ),
-            output_type=_RefereeAgentOutput,
+        bind_run_metadata(trace_id=trace_id, field_key=field_plan.field_key, stage_name="field_referee_decide")
+        payload = self._build_referee_payload(field_plan=field_plan, candidate_matrices=candidate_matrices)
+        if is_dashscope_base_url(self._model_config.base_url):
+            output = await self._decide_via_generate_json(
+                field_plan=field_plan,
+                payload=payload,
+                trace_id=trace_id,
+            )
+        else:
+            output = await self._decide_via_agents_sdk(
+                field_plan=field_plan,
+                payload=payload,
+                trace_id=trace_id,
+            )
+        return RefereeDecision(
+            final_text=output.final_text,
+            confidence=output.confidence,
+            rationale=output.rationale,
+            selected_candidate_id=output.selected_candidate_id,
+            selected_provider_name=output.selected_provider_name,
+            disagreeing_providers=list(output.disagreeing_providers),
         )
-        payload = {
+
+    def _build_referee_payload(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        candidate_matrices: list[CandidateOcrMatrix],
+    ) -> dict[str, object]:
+        return {
             "fieldKey": field_plan.field_key,
             "candidates": [
                 {
@@ -199,25 +278,74 @@ class OpenAiAgentsRefereeGateway:
                 for matrix in candidate_matrices
             ],
         }
+
+    async def _decide_via_generate_json(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        payload: dict[str, object],
+        trace_id: str,
+    ) -> _RefereeAgentOutput:
+        del trace_id
+        runtime = build_referee_vision_runtime()
+        system_prompt = self._agent_instructions("field_referee")
+        user_prompt = self._agent_user_input(json.dumps(payload, ensure_ascii=False))
+        payload_text = await runtime.generate_json_text(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            json_schema_name="field_referee_decision",
+            json_schema=_FIELD_REFEREE_JSON_SCHEMA,
+        )
+        return _parse_referee_agent_output(payload_text)
+
+    async def _decide_via_agents_sdk(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        payload: dict[str, object],
+        trace_id: str,
+    ) -> _RefereeAgentOutput:
+        Agent, Runner, ModelSettings = self._import_agents()
+        referee_agent_kwargs: dict[str, object] = {
+            "name": "Field Referee Agent",
+            "instructions": self._agent_instructions("field_referee"),
+            "model": self._build_model(),
+            "model_settings": ModelSettings(
+                parallel_tool_calls=False,
+                metadata={
+                    "task_trace_id": trace_id,
+                    "agent_role": "field_referee",
+                    "field_key": field_plan.field_key,
+                },
+            ),
+            "output_type": _RefereeAgentOutput,
+        }
+        agent = Agent(**referee_agent_kwargs)
         result = await Runner.run(
             agent,
-            json.dumps(payload, ensure_ascii=False),
+            self._agent_user_input(json.dumps(payload, ensure_ascii=False)),
             max_turns=4,
         )
-        output = result.final_output
-        if not isinstance(output, _RefereeAgentOutput):
-            raise RuntimeError("field_referee 输出类型不合法")
-        return RefereeDecision(
-            final_text=output.final_text,
-            confidence=output.confidence,
-            rationale=output.rationale,
-            selected_candidate_id=output.selected_candidate_id,
-            selected_provider_name=output.selected_provider_name,
-            disagreeing_providers=list(output.disagreeing_providers),
-        )
+        return _parse_referee_agent_output(result.final_output)
 
     def _build_model(self) -> Any:
         return _build_agents_model(self._model_config)
+
+    def _agent_instructions(self, prompt_name: str) -> str:
+        instructions, _ = ensure_json_prompt_for_dashscope(
+            base_url=self._model_config.base_url,
+            system_prompt=self._prompt_registry.render(prompt_name),
+            user_prompt="",
+        )
+        return instructions
+
+    def _agent_user_input(self, user_prompt: str) -> str:
+        _, user_prompt = ensure_json_prompt_for_dashscope(
+            base_url=self._model_config.base_url,
+            system_prompt="",
+            user_prompt=user_prompt,
+        )
+        return user_prompt
 
     def _import_agents(self) -> tuple[Any, Any, Any]:
         try:
@@ -255,6 +383,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
         self._provider_fanout_service = provider_fanout_service
         self._field_decision_service = field_decision_service
 
+    @traceable_stage("field_run", run_type="chain")
     async def run_field(
         self,
         *,
@@ -264,6 +393,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
         trace_id: str,
         debug: bool,
     ) -> FieldAgentExecution:
+        bind_run_metadata(trace_id=trace_id, field_key=field_plan.field_key, image_mime_type=image_mime_type)
         del debug
         Agent, Runner, ModelSettings, function_tool = self._import_agents()
         candidate_attempts: list[list[RegionCandidate]] = []
@@ -311,8 +441,11 @@ class OpenAiAgentsFieldWorkflowRuntime:
                 )
                 if usable_candidates:
                     for candidate in usable_candidates:
-                        candidate_by_id[candidate.candidate_id] = candidate
-                    break
+                        existing = candidate_by_id.get(candidate.candidate_id)
+                        if existing is None or candidate.score > existing.score:
+                            candidate_by_id[candidate.candidate_id] = candidate
+                    if field_plan.field_key not in _LONG_TEXT_FIELD_KEYS:
+                        break
             return _LocateToolOutput(
                 candidates=[
                     _RegionCandidatePayload(
@@ -414,11 +547,11 @@ class OpenAiAgentsFieldWorkflowRuntime:
 
             return await referee_field_impl(candidate_ids)
 
-        manager_agent = Agent(
-            name="Field Manager Agent",
-            instructions=self._prompt_registry.render("agent_manager"),
-            model=self._build_model(),
-            model_settings=ModelSettings(
+        manager_agent_kwargs: dict[str, object] = {
+            "name": "Field Manager Agent",
+            "instructions": self._agent_instructions("agent_manager"),
+            "model": self._build_model(),
+            "model_settings": ModelSettings(
                 parallel_tool_calls=False,
                 metadata={
                     "task_trace_id": trace_id,
@@ -426,21 +559,34 @@ class OpenAiAgentsFieldWorkflowRuntime:
                     "field_key": field_plan.field_key,
                 },
             ),
-            tools=[locate_field_region, parallel_region_ocr, referee_field],
-            output_type=_ManagerAgentOutput,
-        )
-        manager_input = (
-            f"字段名：{field_plan.field_key}\n"
-            "你必须先定位候选区域，再并行识别候选区域，最后调用 referee_field 输出最终结构化结论。"
-        )
-        manager_result = await Runner.run(manager_agent, manager_input, max_turns=6)
-        manager_output = manager_result.final_output
-        if decision_holder["decision"] is None:
+            "tools": [locate_field_region, parallel_region_ocr, referee_field],
+        }
+        if not is_dashscope_base_url(self._model_config.base_url):
+            manager_agent_kwargs["output_type"] = _ManagerAgentOutput
+        if is_dashscope_base_url(self._model_config.base_url):
+            # Qwen 在 Agents SDK 多轮 tool calling 上不稳定，直接走确定性三步编排。
+            await locate_field_region_impl()
+            await parallel_region_ocr_impl([])
             await referee_field_impl(list(matrix_by_candidate_id.keys()))
+            manager_notes = "dashscope:deterministic_field_workflow"
+        else:
+            manager_agent = Agent(**manager_agent_kwargs)
+            manager_input = self._agent_user_input(
+                f"字段名：{field_plan.field_key}\n"
+                "你必须先定位候选区域，再并行识别候选区域，最后调用 referee_field 输出最终结构化结论。"
+            )
+            manager_result = await Runner.run(manager_agent, manager_input, max_turns=6)
+            manager_output = manager_result.final_output
+            if decision_holder["decision"] is None:
+                await referee_field_impl(list(matrix_by_candidate_id.keys()))
+            manager_notes = None
+            if isinstance(manager_output, _ManagerAgentOutput):
+                manager_notes = manager_output.manager_notes
+            elif isinstance(manager_output, str) and manager_output.strip():
+                manager_notes = manager_output.strip()
         decision = decision_holder["decision"]
         if decision is None:
             raise RuntimeError(f"字段 {field_plan.field_key} 未生成最终裁判")
-        manager_notes = manager_output.manager_notes if isinstance(manager_output, _ManagerAgentOutput) else None
         return FieldAgentExecution(
             field_plan=field_plan,
             candidate_attempts=candidate_attempts,
@@ -589,6 +735,22 @@ class OpenAiAgentsFieldWorkflowRuntime:
 
     def _build_model(self) -> Any:
         return _build_agents_model(self._model_config)
+
+    def _agent_instructions(self, prompt_name: str) -> str:
+        instructions, _ = ensure_json_prompt_for_dashscope(
+            base_url=self._model_config.base_url,
+            system_prompt=self._prompt_registry.render(prompt_name),
+            user_prompt="",
+        )
+        return instructions
+
+    def _agent_user_input(self, user_prompt: str) -> str:
+        _, user_prompt = ensure_json_prompt_for_dashscope(
+            base_url=self._model_config.base_url,
+            system_prompt="",
+            user_prompt=user_prompt,
+        )
+        return user_prompt
 
     def _import_agents(self) -> tuple[Any, Any, Any, Any]:
         try:
