@@ -17,12 +17,7 @@ from backlabel_verify_service.data.source_document_preprocessor import ResvgSour
 from backlabel_verify_service.data.text_post_processors import OpenAiVisionTextPostProcessor
 from backlabel_verify_service.domain.models import ComparisonRule, ExpectedFieldInput, PipelineProfile, VerificationStatus
 
-if os.getenv("RUN_REAL_FILE") != "1":
-    pytestmark = pytest.mark.skip(reason="未设置 RUN_REAL_FILE=1，跳过真实样本双链路对比测试")
-elif not (os.getenv("OPENAI_API_KEY") or os.getenv("QWEN_API_KEY")):
-    pytestmark = pytest.mark.skip(reason="未设置 OPENAI_API_KEY / QWEN_API_KEY，跳过真实样本双链路对比测试")
-else:
-    pytestmark = [pytest.mark.real_file, pytest.mark.openai_vision]
+pytestmark = pytest.mark.skip(reason="旧 OCR 主链双链路对比专项已退场，文件仅保留历史参考")
 
 
 SVG_SAMPLE_PATH = Path(

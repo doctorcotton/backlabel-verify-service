@@ -6,7 +6,9 @@ from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Response, Upl
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from backlabel_verify_service.application.models import TaskKind, VerificationTask
+from backlabel_verify_service.application.pipeline_registry import PipelineNotSupportedError
 from backlabel_verify_service.application.service import VerificationApplicationService
+from backlabel_verify_service.application.use_cases import ExpectedFieldsNotFoundError
 from backlabel_verify_service.domain.models import ComparisonRule, ExpectedFieldInput, PipelineProfile
 from backlabel_verify_service.presentation.schemas import (
     ArtifactReferencePayload,
@@ -35,20 +37,8 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         templateId: str | None = Form(default=None),
         debug: bool = Form(default=False),
     ) -> JSONResponse:
-        task = await service.submit_task(
-            filename=file.filename or "uploaded-file",
-            file_bytes=await file.read(),
-            content_type=file.content_type,
-            document_id=documentId,
-            pipeline_profile=pipelineProfile,
-            template_id=templateId,
-            debug=debug,
-        )
-        return JSONResponse(
-            status_code=202,
-            content={"taskId": task.task_id, "traceId": task.trace_id},
-            headers={"X-Trace-Id": task.trace_id},
-        )
+        del file, documentId, pipelineProfile, templateId, debug
+        _raise_formal_verification_only("旧 verify 入口")
 
     @router.get("/tasks/{task_id}")
     async def get_task(task_id: str, response: Response) -> dict[str, object]:
@@ -83,18 +73,26 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
     async def benchmark_verify(
         file: UploadFile = File(...),
         documentId: str = Form(...),
+        templateId: str | None = Form(default=None),
         pipelineProfiles: list[PipelineProfile] = Form(...),
         debug: bool = Form(default=False),
     ) -> dict[str, object]:
-        tasks = await service.run_benchmark(
-            filename=file.filename or "uploaded-file",
-            file_bytes=await file.read(),
-            content_type=file.content_type,
-            document_id=documentId,
-            pipeline_profiles=pipelineProfiles,
-            debug=debug,
-        )
-        return {"items": [serialize_task(task) for task in tasks]}
+        _ensure_formal_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
+        try:
+            benchmark_result = await service.run_verification_benchmark(
+                filename=file.filename or "uploaded-file",
+                file_bytes=await file.read(),
+                content_type=file.content_type,
+                document_id=documentId,
+                template_id=templateId,
+                pipeline_profiles=pipelineProfiles,
+                debug=debug,
+            )
+        except PipelineNotSupportedError as error:
+            raise HTTPException(status_code=400, detail=f"benchmark 暂不支持 pipelineProfile={error}") from error
+        except ExpectedFieldsNotFoundError as error:
+            raise HTTPException(status_code=404, detail=f"未找到 documentId={documentId} 对应的期望字段") from error
+        return _serialize_benchmark_result(benchmark_result)
 
     @router.post("/transcriptions", status_code=202)
     async def submit_transcription_task(
@@ -103,19 +101,8 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         templateId: str | None = Form(default=None),
         debug: bool = Form(default=False),
     ) -> JSONResponse:
-        task = await service.submit_transcription_task(
-            filename=file.filename or "uploaded-file",
-            file_bytes=await file.read(),
-            content_type=file.content_type,
-            document_id=documentId,
-            template_id=templateId,
-            debug=debug,
-        )
-        return JSONResponse(
-            status_code=202,
-            content={"taskId": task.task_id, "traceId": task.trace_id},
-            headers={"X-Trace-Id": task.trace_id},
-        )
+        del file, documentId, templateId, debug
+        _raise_formal_verification_only("旧转写入口")
 
     @router.post("/verifications", status_code=202)
     async def submit_verification_task(
@@ -125,13 +112,15 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         templateId: str | None = Form(default=None),
         debug: bool = Form(default=False),
     ) -> JSONResponse:
+        del templateId
+        _ensure_formal_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
         task = await service.submit_verification_task(
             filename=file.filename or "uploaded-file",
             file_bytes=await file.read(),
             content_type=file.content_type,
             expected_fields=_parse_expected_fields(expectedFields),
             document_id=documentId,
-            template_id=templateId,
+            template_id=None,
             debug=debug,
         )
         return JSONResponse(
@@ -147,7 +136,7 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         documentId: str | None = Form(default=None),
         debug: bool = Form(default=False),
     ) -> JSONResponse:
-        _ensure_agent_block_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
+        _ensure_formal_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
         task = await service.submit_agent_block_verification_task(
             filename=file.filename or "uploaded-file",
             file_bytes=await file.read(),
@@ -287,6 +276,63 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
     return payload
 
 
+def _serialize_benchmark_result(result) -> dict[str, object]:
+    return {
+        "documentId": result.document_id,
+        "templateId": result.template_id,
+        "pipelineResults": [
+            {
+                "pipelineProfile": item.pipeline_profile.value,
+                **_serialize_verification_result_payload(item.verification_result),
+            }
+            for item in result.pipeline_results
+        ],
+        "fieldComparisons": [
+            {
+                "fieldKey": comparison.field_key,
+                "expectedText": comparison.expected_text,
+                "pipelines": [
+                    {
+                        "pipelineProfile": item.pipeline_profile.value,
+                        "status": item.field_result.status.value,
+                        "decisionReason": item.field_result.decision_reason,
+                        "matchedRule": item.field_result.matched_rule,
+                        "actualText": item.field_result.actual_text,
+                        "recognizedText": item.field_result.recognized_text,
+                    }
+                    for item in comparison.pipeline_items
+                ],
+            }
+            for comparison in result.field_comparisons
+        ],
+    }
+
+
+def _serialize_verification_result_payload(verification_result) -> dict[str, object]:
+    return {
+        "status": verification_result.status.value,
+        "summary": {
+            "checkedFieldCount": verification_result.summary.checked_field_count,
+            "passCount": verification_result.summary.pass_count,
+            "failCount": verification_result.summary.fail_count,
+            "reviewCount": verification_result.summary.review_count,
+        },
+        "items": [
+            {
+                "fieldKey": item.field_key,
+                "expectedText": item.expected_text,
+                "actualText": item.actual_text,
+                "status": item.status.value,
+                "matchedRule": item.matched_rule,
+                "decisionReason": item.decision_reason,
+                "recognizedText": item.recognized_text,
+                "diffs": item.diffs,
+            }
+            for item in verification_result.items
+        ],
+    }
+
+
 def _parse_expected_fields(
     payload: str,
     *,
@@ -338,14 +384,21 @@ def _ensure_agent_verification_upload_supported(*, filename: str, content_type: 
     raise HTTPException(status_code=400, detail="agent_vlm_only 当前仅支持 PNG/JPG 单页图片")
 
 
-def _ensure_agent_block_verification_upload_supported(*, filename: str, content_type: str | None) -> None:
+def _ensure_formal_verification_upload_supported(*, filename: str, content_type: str | None) -> None:
     normalized_content_type = (content_type or "").split(";", 1)[0].strip().lower()
-    if normalized_content_type in {"image/png", "image/jpeg", "image/jpg"}:
+    if normalized_content_type in {"image/png", "image/jpeg", "image/jpg", "image/svg+xml"}:
         return
     lower_filename = filename.lower()
-    if lower_filename.endswith(".png") or lower_filename.endswith(".jpg") or lower_filename.endswith(".jpeg"):
+    if lower_filename.endswith(".png") or lower_filename.endswith(".jpg") or lower_filename.endswith(".jpeg") or lower_filename.endswith(".svg"):
         return
-    raise HTTPException(status_code=400, detail="agent_block_vlm 当前仅支持 PNG/JPG 单页图片")
+    raise HTTPException(status_code=400, detail="正式核对入口当前仅支持 PNG/JPG/SVG，PDF 请改走单独方案")
+
+
+def _raise_formal_verification_only(endpoint_label: str) -> None:
+    raise HTTPException(
+        status_code=410,
+        detail=f"{endpoint_label} 已下线，请改用 /api/v1/verifications",
+    )
 
 
 def _serialize_transcription(task: VerificationTask) -> dict[str, object] | None:

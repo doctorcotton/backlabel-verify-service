@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from backlabel_verify_service.application.models import VerificationTask
+from backlabel_verify_service.application.models import VerificationBenchmarkResult, VerificationTask
 from backlabel_verify_service.application.ports import (
     BlockCropper,
     BlockWorkflowRuntime,
@@ -60,6 +60,48 @@ class VerificationApplicationService:
                 lossless_region_cropper=lossless_region_cropper,
                 field_workflow_runtime=field_workflow_runtime,
                 block_workflow_runtime=block_workflow_runtime,
+                # benchmark compare 需要字段级 agent 链路可用，但正式能力面仍只公开 block-vlm。
+                enable_agent_field_runtime=True,
+            )
+        )
+
+    @classmethod
+    def build_agent_field_eval(
+        cls,
+        *,
+        expected_field_provider: ExpectedFieldProvider | None = None,
+        ocr_provider: OcrProvider | None = None,
+        block_ocr_provider: OcrProvider | None = None,
+        source_document_preprocessor: SourceDocumentPreprocessor | None = None,
+        structured_document_parser: StructuredDocumentParser | None = None,
+        block_cropper: BlockCropper | None = None,
+        text_post_processor: TextPostProcessor | None = None,
+        consensus_vision_clients: list[VisionModelClient] | None = None,
+        consensus_block_segmenter: ConsensusBlockSegmenter | None = None,
+        consensus_judge=None,
+        region_detector: RegionDetector | None = None,
+        lossless_region_cropper: LosslessRegionCropper | None = None,
+        field_workflow_runtime: FieldWorkflowRuntime | None = None,
+        block_workflow_runtime: BlockWorkflowRuntime | None = None,
+    ) -> "VerificationApplicationService":
+        # 仅评测/专项测试显式开启字段级 agent_vlm_only 运行时，避免默认装配继续背两套主链。
+        return cls(
+            use_case=build_default_verify_use_case(
+                expected_field_provider=expected_field_provider,
+                ocr_provider=ocr_provider,
+                block_ocr_provider=block_ocr_provider,
+                source_document_preprocessor=source_document_preprocessor,
+                structured_document_parser=structured_document_parser,
+                block_cropper=block_cropper,
+                text_post_processor=text_post_processor,
+                consensus_vision_clients=consensus_vision_clients,
+                consensus_block_segmenter=consensus_block_segmenter,
+                consensus_judge=consensus_judge,
+                region_detector=region_detector,
+                lossless_region_cropper=lossless_region_cropper,
+                field_workflow_runtime=field_workflow_runtime,
+                block_workflow_runtime=block_workflow_runtime,
+                enable_agent_field_runtime=True,
             )
         )
 
@@ -211,6 +253,27 @@ class VerificationApplicationService:
 
     async def list_artifacts(self, task_id: str) -> list[ArtifactReference]:
         return await self._use_case.list_artifacts(task_id)
+
+    async def run_verification_benchmark(
+        self,
+        *,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str | None,
+        document_id: str,
+        template_id: str | None,
+        pipeline_profiles: list[PipelineProfile],
+        debug: bool,
+    ) -> VerificationBenchmarkResult:
+        return await self._use_case.run_verification_benchmark(
+            filename=filename,
+            file_bytes=file_bytes,
+            content_type=content_type,
+            document_id=document_id,
+            template_id=template_id,
+            pipeline_profiles=pipeline_profiles,
+            debug=debug,
+        )
 
     def list_pipeline_capabilities(self) -> list[dict[str, object]]:
         return self._use_case.list_pipeline_capabilities()

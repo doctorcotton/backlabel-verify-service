@@ -192,7 +192,7 @@ async def test_agent_verifications_endpoint_returns_block_verification_payload_a
         assert 'backlabel_verify_provider_duration_ms_count{pipeline_profile="agent_block_vlm",provider_name="block-manager-agent",stage_name="page_layout_plan",status="succeeded"} 1.0' in metrics_response.text
 
 
-async def test_agent_verifications_endpoint_rejects_non_png_jpg_upload() -> None:
+async def test_agent_verifications_endpoint_accepts_svg_upload_and_persists_png_artifact() -> None:
     transport = ASGITransport(app=create_app(service=_build_service()))
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         response = await client.post(
@@ -208,5 +208,18 @@ async def test_agent_verifications_endpoint_rejects_non_png_jpg_upload() -> None
             files={"file": ("label.svg", b"<svg />", "image/svg+xml")},
         )
 
-        assert response.status_code == 400
-        assert response.json()["detail"] == "agent_block_vlm 当前仅支持 PNG/JPG 单页图片"
+        assert response.status_code == 202
+        task_id = response.json()["taskId"]
+
+        task_response = None
+        for _ in range(20):
+            task_response = await client.get(f"/api/v1/tasks/{task_id}")
+            if task_response.json()["status"] == "SUCCEEDED":
+                break
+            await asyncio.sleep(0.01)
+
+        assert task_response is not None
+        artifacts_response = await client.get(f"/api/v1/tasks/{task_id}/artifacts")
+        stage_names = [item["stageName"] for item in artifacts_response.json()["items"]]
+
+    assert "svg_to_png" in stage_names

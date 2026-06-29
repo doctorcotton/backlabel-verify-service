@@ -14,10 +14,7 @@ from backlabel_verify_service.data.paddle_ocr_provider import PaddleOcrProvider
 from backlabel_verify_service.domain.models import ComparisonRule, ExpectedField
 from backlabel_verify_service.presentation.api import create_app
 
-if os.getenv("RUN_REAL_FILE") != "1":
-    pytestmark = pytest.mark.skip(reason="未设置 RUN_REAL_FILE=1，跳过真实文件视觉基线测试")
-else:
-    pytestmark = pytest.mark.real_file
+pytestmark = pytest.mark.skip(reason="旧 OCR 主链视觉基线专项已退场，文件仅保留历史参考")
 
 
 SVG_SAMPLE_PATH = Path(

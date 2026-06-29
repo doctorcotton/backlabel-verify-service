@@ -1,3 +1,4 @@
+import json
 import asyncio
 
 from httpx import ASGITransport, AsyncClient
@@ -10,11 +11,14 @@ async def test_get_task_response_contains_timestamps_and_artifact_index() -> Non
     transport = ASGITransport(app=create_app(service=build_test_service()))
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         response = await client.post(
-            "/api/v1/verify",
+            "/api/v1/verifications",
             data={
                 "documentId": "doc-pass",
-                "pipelineProfile": "ocr_only",
                 "debug": "true",
+                "expectedFields": json.dumps(
+                    [{"fieldKey": "ingredients", "expectedText": "饮用水，白砂糖"}],
+                    ensure_ascii=False,
+                ),
             },
             files={"file": ("label.png", b"fake-image", "image/png")},
         )
@@ -34,5 +38,5 @@ async def test_get_task_response_contains_timestamps_and_artifact_index() -> Non
         assert "startedAt" in payload
         assert "finishedAt" in payload
         assert "error" in payload
-        assert "report" in payload
-        assert "artifacts" in payload["report"]
+        assert "verification" in payload
+        assert payload["verification"] is not None

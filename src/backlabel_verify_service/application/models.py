@@ -10,6 +10,7 @@ from backlabel_verify_service.domain.models import (
     BoundingBox,
     ConsensusTranscriptionResult,
     ExpectedFieldInput,
+    FieldVerificationResult,
     PipelineProfile,
     TranscriptionResult,
     VerificationError,
@@ -58,6 +59,33 @@ class VerificationTask:
     source_file_ref: ArtifactStoragePointer | None = None
     artifacts: list[ArtifactReference] = field(default_factory=list)
     expected_fields_input: list[ExpectedFieldInput] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class PipelineBenchmarkPipelineResult:
+    pipeline_profile: PipelineProfile
+    verification_result: VerificationResult
+
+
+@dataclass(slots=True, frozen=True)
+class PipelineBenchmarkFieldResult:
+    pipeline_profile: PipelineProfile
+    field_result: FieldVerificationResult
+
+
+@dataclass(slots=True, frozen=True)
+class PipelineBenchmarkFieldComparison:
+    field_key: str
+    expected_text: str
+    pipeline_items: list[PipelineBenchmarkFieldResult]
+
+
+@dataclass(slots=True, frozen=True)
+class VerificationBenchmarkResult:
+    document_id: str
+    template_id: str | None
+    pipeline_results: list[PipelineBenchmarkPipelineResult]
+    field_comparisons: list[PipelineBenchmarkFieldComparison]
 
 
 @dataclass(slots=True)

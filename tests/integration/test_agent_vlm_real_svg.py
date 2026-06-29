@@ -22,7 +22,7 @@ REAL_BACKLABEL_PNG = Path("eval/agent_vlm_verbatim/samples/qingning_sugar_backla
 @pytest.mark.live_vlm
 @pytest.mark.real_file
 async def test_agent_vlm_real_backlabel_returns_recognized_text_and_bbox() -> None:
-    service = VerificationApplicationService.build_default()
+    service = VerificationApplicationService.build_agent_field_eval()
     file_bytes = REAL_BACKLABEL_PNG.read_bytes()
 
     task = await service.submit_agent_verification_task(
