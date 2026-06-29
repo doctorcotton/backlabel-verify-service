@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from backlabel_verify_service.application.service import VerificationApplicationService
+from backlabel_verify_service.data.agent_provider_registry import AgentOcrProviderRegistry
 from backlabel_verify_service.eval.agent_vlm_verbatim_benchmark import (
     DEFAULT_EVAL_MANIFEST_PATH,
     load_benchmark_manifest,
@@ -41,14 +42,16 @@ async def _main_async(manifest_path: Path, output_path: Path | None) -> int:
             print(message, file=sys.stderr)
         return 2
 
+    provider_names = [client.provider_name for client in AgentOcrProviderRegistry().list_clients()]
+
     summary, failures = await run_prompt_benchmark(
         samples=samples,
-        service_factory=lambda _sample: VerificationApplicationService.build_default(),
+        service_factory=lambda _sample: VerificationApplicationService.build_agent_field_eval(),
         provider_metadata={
             "model": os.getenv("AGENT_MANAGER_MODEL") or os.getenv("OPENAI_MODEL") or "unknown",
             "baseUrl": os.getenv("AGENT_MANAGER_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "unknown",
         },
-        provider_names_for_sample=lambda _sample: [],
+        provider_names_for_sample=lambda _sample: provider_names,
     )
     report = {"summary": summary, "failures": failures}
     print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -62,8 +62,11 @@ async def test_run_prompt_benchmark_serializes_verification_error_without_model_
     )
 
     assert summary["sampleCount"] == 0
+    assert summary["taskFailureCount"] == 1
+    assert summary["recognitionFailureCount"] == 0
     assert failures == [
         {
+            "failureType": "task_error",
             "sampleId": sample.sample_id,
             "taskStatus": "FAILED",
             "error": {

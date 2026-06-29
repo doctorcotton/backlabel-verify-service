@@ -43,6 +43,20 @@ eval/agent_vlm_verbatim/
 ./scripts/run_agent_vlm_prompt_eval.sh
 ```
 
+### LangSmith Profiling（可选）
+
+在 LangSmith UI 查看每条样本的定位 / OCR / 裁判耗时瀑布图（无需 LangChain 重写）：
+
+```bash
+uv sync --extra observability
+export LANGSMITH_TRACING=true
+export LANGSMITH_API_KEY=lsv2_...
+export LANGSMITH_PROJECT=backlabel-verify-eval
+./scripts/run_qwen_agent_vlm_prompt_eval.sh
+```
+
+打开 [LangSmith](https://smith.langchain.com) → 对应 Project → 按 metadata 中的 `sampleId` 过滤 trace。
+
 ## sample JSON 格式
 
 ```json

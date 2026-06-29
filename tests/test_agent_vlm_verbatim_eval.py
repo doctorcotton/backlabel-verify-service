@@ -126,7 +126,9 @@ async def test_agent_vlm_verbatim_fixture_eval_generates_stable_metrics() -> Non
     samples = load_benchmark_manifest(FIXTURE_MANIFEST_PATH)
 
     def service_factory(sample: BenchmarkSample) -> VerificationApplicationService:
-        return VerificationApplicationService.build_default(field_workflow_runtime=StubFieldWorkflowRuntime(sample))
+        return VerificationApplicationService.build_agent_field_eval(
+            field_workflow_runtime=StubFieldWorkflowRuntime(sample)
+        )
 
     def provider_names(sample: BenchmarkSample) -> list[str]:
         return [result.provider_name for result in StubFieldWorkflowRuntime(sample)._build_provider_results()]
