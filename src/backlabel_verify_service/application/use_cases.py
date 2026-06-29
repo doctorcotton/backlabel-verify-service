@@ -989,6 +989,8 @@ class VerifyDocumentUseCase:
                 duration_ms=metric.duration_ms,
                 block_id=getattr(metric, "block_id", None),
                 round_index=getattr(metric, "round_index", None),
+                prompt_tokens=getattr(metric, "prompt_tokens", None),
+                completion_tokens=getattr(metric, "completion_tokens", None),
             )
 
         for artifact in stage_artifacts:

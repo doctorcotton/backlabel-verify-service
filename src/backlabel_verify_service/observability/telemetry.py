@@ -95,6 +95,7 @@ class InMemoryTelemetryRecorder:
     def __init__(self) -> None:
         self.events: list[dict[str, object]] = []
         self.provider_stage_metrics: list[dict[str, object]] = []
+        self.provider_token_usage: list[dict[str, object]] = []
         self.artifact_metrics: list[dict[str, object]] = []
         self._registry = _PrometheusRegistry()
         self._duration_buckets = [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, inf]
@@ -137,6 +138,8 @@ class InMemoryTelemetryRecorder:
         duration_ms: float,
         block_id: str | None = None,
         round_index: int | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
     ) -> None:
         payload = {
             "trace_id": trace_id,
@@ -150,6 +153,13 @@ class InMemoryTelemetryRecorder:
             "round_index": round_index,
         }
         self.provider_stage_metrics.append(payload)
+        if prompt_tokens is not None or completion_tokens is not None:
+            token_payload = {
+                **payload,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+            }
+            self.provider_token_usage.append(token_payload)
         self._registry.observe_histogram(
             "backlabel_verify_provider_duration_ms",
             {

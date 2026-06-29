@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import base64
-import io
+import hashlib
 import json
 import os
+from collections import OrderedDict
 from typing import Any
 
-from PIL import Image
 from pydantic import BaseModel, ValidationError
 
 from backlabel_verify_service.application.models import AgentFieldPlan, RegionCandidate
+from backlabel_verify_service.data.agent_env_config import agent_detect_max_side, agent_locator_image_detail
 from backlabel_verify_service.data.openai_json_compat import ensure_json_prompt_for_dashscope, is_dashscope_base_url
+from backlabel_verify_service.data.vision_image_utils import build_preview_image
 from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
+from backlabel_verify_service.observability.token_usage_collector import record_token_usage
 from backlabel_verify_service.domain.models import BoundingBox
 
 
@@ -99,6 +102,7 @@ class _OpenAiResponsesVisionRuntime:
                 if self._disable_thinking:
                     request_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
                 completion = await client.chat.completions.create(**request_kwargs)
+                self._record_usage(stage_name=json_schema_name, usage=getattr(completion, "usage", None))
                 return completion.choices[0].message.content or ""
             response = await client.responses.create(
                 model=self._model,
@@ -121,9 +125,37 @@ class _OpenAiResponsesVisionRuntime:
                     }
                 },
             )
+            self._record_usage(stage_name=json_schema_name, usage=getattr(response, "usage", None))
             return response.output_text
         except APITimeoutError as error:
             raise TimeoutError(f"agent_vlm_only 模型请求超时，已等待 {self._timeout_seconds} 秒") from error
+
+    def _record_usage(
+        self,
+        *,
+        stage_name: str,
+        usage: object,
+        provider_name: str = "field-locator-tool",
+    ) -> None:
+        if usage is None:
+            return
+        prompt_tokens = getattr(usage, "prompt_tokens", None)
+        completion_tokens = getattr(usage, "completion_tokens", None)
+        if prompt_tokens is None and completion_tokens is None and isinstance(usage, dict):
+            prompt_tokens = usage.get("prompt_tokens")
+            completion_tokens = usage.get("completion_tokens")
+        bind_run_metadata(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            model=self._model,
+        )
+        record_token_usage(
+            stage_name=stage_name,
+            provider_name=provider_name,
+            prompt_tokens=int(prompt_tokens) if prompt_tokens is not None else None,
+            completion_tokens=int(completion_tokens) if completion_tokens is not None else None,
+            model=self._model,
+        )
 
     @traceable_stage("field_vision_json", run_type="llm")
     async def generate_json_text(
@@ -172,6 +204,11 @@ class _OpenAiResponsesVisionRuntime:
                 if self._disable_thinking:
                     request_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
                 completion = await client.chat.completions.create(**request_kwargs)
+                self._record_usage(
+                    stage_name=json_schema_name,
+                    usage=getattr(completion, "usage", None),
+                    provider_name="field-referee",
+                )
                 return completion.choices[0].message.content or ""
             response = await client.responses.create(
                 model=self._model,
@@ -187,6 +224,11 @@ class _OpenAiResponsesVisionRuntime:
                         "strict": True,
                     }
                 },
+            )
+            self._record_usage(
+                stage_name=json_schema_name,
+                usage=getattr(response, "usage", None),
+                provider_name="field-referee",
             )
             return response.output_text
         except APITimeoutError as error:
@@ -211,11 +253,34 @@ def _read_agent_env(prefix: str, suffix: str) -> str:
     value = os.getenv(f"{prefix}_{suffix}", "").strip()
     if value:
         return value
+    if prefix == "AGENT_LOCATOR":
+        fallback = os.getenv(f"AGENT_MANAGER_{suffix}", "").strip()
+        if fallback:
+            return fallback
     if prefix == "AGENT_REFEREE":
         fallback = os.getenv(f"AGENT_MANAGER_{suffix}", "").strip()
         if fallback:
             return fallback
     return os.getenv(f"OPENAI_{suffix}", "").strip()
+
+
+def build_locator_vision_runtime() -> _OpenAiResponsesVisionRuntime:
+    base_url = _read_agent_env("AGENT_LOCATOR", "BASE_URL") or "https://api.openai.com/v1"
+    api_mode = (
+        _read_agent_env("AGENT_LOCATOR", "API_MODE")
+        or os.getenv("AGENT_OPENAI_API_MODE")
+        or os.getenv("OPENAI_API_MODE")
+        or "responses"
+    )
+    raw_timeout = _read_agent_env("AGENT_LOCATOR", "TIMEOUT_SECONDS")
+    timeout_seconds = float(raw_timeout) if raw_timeout else None
+    return _OpenAiResponsesVisionRuntime(
+        api_key=_read_agent_env("AGENT_LOCATOR", "API_KEY") or None,
+        base_url=base_url,
+        model=_read_agent_env("AGENT_LOCATOR", "MODEL") or None,
+        timeout_seconds=timeout_seconds,
+        api_mode=_resolve_vision_api_mode(base_url=base_url, configured_mode=api_mode),
+    )
 
 
 def build_manager_vision_runtime() -> _OpenAiResponsesVisionRuntime:
@@ -280,12 +345,14 @@ def build_field_location_user_prompt(
         lines.append(hint)
     if field_key in _LONG_TEXT_FIELD_KEYS:
         lines.append("这是长文本字段，候选框必须覆盖完整可见段落。")
+    lines.append("rationale 请控制在 20 字以内。")
     return "\n".join(lines)
 
 
 class OpenAiRegionDetector:
     provider_name = "field-locator-tool"
-    _DETECT_MAX_SIDE = 2400
+    _PREVIEW_CACHE_MAX_ENTRIES = 8
+    _preview_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
 
     def __init__(
         self,
@@ -293,12 +360,23 @@ class OpenAiRegionDetector:
         *,
         system_prompt: str | None = None,
         detect_max_side: float | None = None,
+        image_detail: str | None = None,
     ) -> None:
-        self._runtime = runtime or build_manager_vision_runtime()
+        self._runtime = runtime or build_locator_vision_runtime()
         self._system_prompt = system_prompt or (
             "你是包装背标区域定位助手。只返回候选框，不返回字段值。请找出最可能包含该字段文本的区域。"
         )
-        self._detect_max_side = detect_max_side or self._DETECT_MAX_SIDE
+        self._detect_max_side = detect_max_side if detect_max_side is not None else agent_detect_max_side()
+        self._image_detail = image_detail if image_detail is not None else agent_locator_image_detail()
+        self._prompt_digest = hashlib.sha256(self._system_prompt.encode("utf-8")).hexdigest()
+
+    @property
+    def detect_max_side(self) -> float:
+        return self._detect_max_side
+
+    @property
+    def prompt_digest(self) -> str:
+        return self._prompt_digest
 
     @traceable_stage("field_region_detect", run_type="tool")
     async def detect(
@@ -355,7 +433,7 @@ class OpenAiRegionDetector:
                 "required": ["candidates"],
                 "additionalProperties": False,
             },
-            image_detail="high",
+            image_detail=self._image_detail,
         )
         try:
             payload = _DetectorPayload.model_validate(json.loads(payload_text))
@@ -382,17 +460,21 @@ class OpenAiRegionDetector:
         image_bytes: bytes,
         image_mime_type: str,
     ) -> tuple[bytes, str]:
-        # detect 只吃布局，不必把接近 4K 的整图原样发给模型。
-        image = Image.open(io.BytesIO(image_bytes))
-        longest_side = max(image.width, image.height)
-        if longest_side <= self._detect_max_side:
-            return image_bytes, image_mime_type
-
-        scale = self._detect_max_side / float(longest_side)
-        resized = image.resize(
-            (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
-            Image.Resampling.LANCZOS,
+        cache_key = f"{hashlib.sha256(image_bytes).hexdigest()}:{self._detect_max_side}"
+        cached = self._preview_cache.get(cache_key)
+        if cached is not None:
+            self._preview_cache.move_to_end(cache_key)
+            return cached
+        preview = build_preview_image(
+            image_bytes=image_bytes,
+            image_mime_type=image_mime_type,
+            max_side=self._detect_max_side,
         )
-        output = io.BytesIO()
-        resized.save(output, format="PNG")
-        return output.getvalue(), "image/png"
+        self._preview_cache[cache_key] = preview
+        if len(self._preview_cache) > self._PREVIEW_CACHE_MAX_ENTRIES:
+            self._preview_cache.popitem(last=False)
+        return preview
+
+    @property
+    def prompt_digest(self) -> str:
+        return self._prompt_digest

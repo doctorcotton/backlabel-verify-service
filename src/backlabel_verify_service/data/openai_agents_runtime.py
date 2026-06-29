@@ -20,6 +20,11 @@ from backlabel_verify_service.application.models import (
     VisionModelRequest,
 )
 from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
+from backlabel_verify_service.data.agent_env_config import (
+    agent_max_locate_attempts,
+    agent_max_locate_candidates,
+    agent_max_ocr_candidates,
+)
 from backlabel_verify_service.data.openai_json_compat import (
     ensure_json_prompt_for_dashscope,
     is_dashscope_base_url,
@@ -30,6 +35,11 @@ from backlabel_verify_service.data.openai_agent_tools import (
     build_referee_vision_runtime,
 )
 from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
+from backlabel_verify_service.observability.token_usage_collector import (
+    activate_token_usage_collector,
+    get_token_usage_collector,
+    reset_token_usage_collector,
+)
 from backlabel_verify_service.application.ports import (
     LosslessRegionCropper,
     PromptRegistry,
@@ -395,7 +405,29 @@ class OpenAiAgentsFieldWorkflowRuntime:
     ) -> FieldAgentExecution:
         bind_run_metadata(trace_id=trace_id, field_key=field_plan.field_key, image_mime_type=image_mime_type)
         del debug
+        token_ctx = activate_token_usage_collector()
+        try:
+            return await self._run_field_workflow(
+                field_plan=field_plan,
+                image_bytes=image_bytes,
+                image_mime_type=image_mime_type,
+                trace_id=trace_id,
+            )
+        finally:
+            reset_token_usage_collector(token_ctx)
+
+    async def _run_field_workflow(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        image_bytes: bytes,
+        image_mime_type: str,
+        trace_id: str,
+    ) -> FieldAgentExecution:
         Agent, Runner, ModelSettings, function_tool = self._import_agents()
+        max_locate_attempts = agent_max_locate_attempts()
+        max_locate_candidates = agent_max_locate_candidates()
+        max_ocr_candidates = agent_max_ocr_candidates()
         candidate_attempts: list[list[RegionCandidate]] = []
         candidate_by_id: dict[str, RegionCandidate] = {}
         matrix_by_candidate_id: dict[str, CandidateOcrMatrix] = {}
@@ -417,17 +449,17 @@ class OpenAiAgentsFieldWorkflowRuntime:
                         for candidate in candidate_by_id.values()
                     ]
                 )
-            for attempt_index in range(1, 3):
+            for attempt_index in range(1, max_locate_attempts + 1):
                 started_at = perf_counter()
                 detected = await self._region_detector.detect(
                     field_plan=field_plan,
                     image_bytes=image_bytes,
                     image_mime_type=image_mime_type,
-                    max_candidates=3,
+                    max_candidates=max_locate_candidates,
                     attempt_index=attempt_index,
                 )
                 duration_ms = (perf_counter() - started_at) * 1000
-                usable_candidates = [candidate for candidate in detected[:3] if candidate.bounding_box.width > 0 and candidate.bounding_box.height > 0]
+                usable_candidates = [candidate for candidate in detected[:max_locate_candidates] if candidate.bounding_box.width > 0 and candidate.bounding_box.height > 0]
                 candidate_attempts.append(usable_candidates)
                 stage_metric_payloads.append(
                     self._metric_payload(
@@ -470,7 +502,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
             if not candidate_by_id:
                 await locate_field_region_impl()
             if not candidate_ids:
-                candidate_ids = list(candidate_by_id.keys())
+                candidate_ids = self._select_top_candidate_ids(candidate_by_id, limit=max_ocr_candidates)
             payloads: list[_ParallelOcrCandidatePayload] = []
             for candidate_id in candidate_ids:
                 matrix = matrix_by_candidate_id.get(candidate_id)
@@ -567,7 +599,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
             # Qwen 在 Agents SDK 多轮 tool calling 上不稳定，直接走确定性三步编排。
             await locate_field_region_impl()
             await parallel_region_ocr_impl([])
-            await referee_field_impl(list(matrix_by_candidate_id.keys()))
+            await referee_field_impl(self._select_top_candidate_ids(candidate_by_id, limit=max_ocr_candidates))
             manager_notes = "dashscope:deterministic_field_workflow"
         else:
             manager_agent = Agent(**manager_agent_kwargs)
@@ -578,7 +610,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
             manager_result = await Runner.run(manager_agent, manager_input, max_turns=6)
             manager_output = manager_result.final_output
             if decision_holder["decision"] is None:
-                await referee_field_impl(list(matrix_by_candidate_id.keys()))
+                await referee_field_impl(self._select_top_candidate_ids(candidate_by_id, limit=max_ocr_candidates))
             manager_notes = None
             if isinstance(manager_output, _ManagerAgentOutput):
                 manager_notes = manager_output.manager_notes
@@ -587,6 +619,20 @@ class OpenAiAgentsFieldWorkflowRuntime:
         decision = decision_holder["decision"]
         if decision is None:
             raise RuntimeError(f"字段 {field_plan.field_key} 未生成最终裁判")
+        collector = get_token_usage_collector()
+        if collector is not None:
+            for record in collector.drain():
+                stage_metric_payloads.append(
+                    self._metric_payload(
+                        stage_name=record.stage_name,
+                        provider_name=record.provider_name,
+                        status="succeeded",
+                        duration_ms=0.0,
+                        block_id=field_plan.field_key,
+                        prompt_tokens=record.prompt_tokens,
+                        completion_tokens=record.completion_tokens,
+                    )
+                )
         return FieldAgentExecution(
             field_plan=field_plan,
             candidate_attempts=candidate_attempts,
@@ -653,9 +699,10 @@ class OpenAiAgentsFieldWorkflowRuntime:
                     "confidence": {"type": "number"},
                     "rationale": {"type": "string"},
                 },
-                "required": ["text", "confidence", "rationale"],
+                "required": ["text", "confidence"],
                 "additionalProperties": False,
             },
+            field_key=field_plan.field_key,
         )
         responses, metrics = await self._provider_fanout_service.execute(
             providers=self._providers,
@@ -672,6 +719,8 @@ class OpenAiAgentsFieldWorkflowRuntime:
                     duration_ms=metric.duration_ms,
                     block_id=metric.block_id,
                     round_index=metric.round_index,
+                    prompt_tokens=getattr(metric, "prompt_tokens", None),
+                    completion_tokens=getattr(metric, "completion_tokens", None),
                 )
                 for metric in metrics
             ]
@@ -776,6 +825,8 @@ class OpenAiAgentsFieldWorkflowRuntime:
         duration_ms: float,
         block_id: str | None = None,
         round_index: int | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
     ) -> dict[str, object]:
         return {
             "stage_name": stage_name,
@@ -784,7 +835,18 @@ class OpenAiAgentsFieldWorkflowRuntime:
             "duration_ms": duration_ms,
             "block_id": block_id,
             "round_index": round_index,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
         }
+
+    @staticmethod
+    def _select_top_candidate_ids(
+        candidate_by_id: dict[str, RegionCandidate],
+        *,
+        limit: int,
+    ) -> list[str]:
+        ranked = sorted(candidate_by_id.values(), key=lambda candidate: candidate.score, reverse=True)
+        return [candidate.candidate_id for candidate in ranked[:limit]]
 
 
 def _build_agents_model(model_config: _AgentModelConfig) -> Any:

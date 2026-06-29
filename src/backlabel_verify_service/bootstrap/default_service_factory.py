@@ -36,7 +36,7 @@ from backlabel_verify_service.data.expected_field_provider import MockExpectedFi
 from backlabel_verify_service.data.heuristic_label_block_segmenter import HeuristicLabelBlockSegmenter
 from backlabel_verify_service.data.job_dispatcher import InMemoryJobDispatcher
 from backlabel_verify_service.data.lossless_region_cropper import PillowLosslessRegionCropper
-from backlabel_verify_service.data.openai_agent_tools import OpenAiRegionDetector
+from backlabel_verify_service.data.region_detector_factory import build_region_detector
 from backlabel_verify_service.data.openai_block_agents_runtime import BlockAgentRuntimeFactory
 from backlabel_verify_service.data.openai_agents_runtime import AgentRuntimeFactory
 from backlabel_verify_service.data.paddle_ocr_provider import PaddleOcrProvider
@@ -81,7 +81,7 @@ def build_default_verify_use_case(
     agent_verify_document_use_case = None
     if enable_agent_field_runtime or field_workflow_runtime is not None:
         resolved_lossless_region_cropper = lossless_region_cropper or PillowLosslessRegionCropper()
-        resolved_region_detector = region_detector or OpenAiRegionDetector(
+        resolved_region_detector = region_detector or build_region_detector(
             system_prompt=prompt_registry.render("field_locator")
         )
         agent_runtime_factory = AgentRuntimeFactory(prompt_registry=prompt_registry)

@@ -47,6 +47,8 @@ class StageMetric:
     duration_ms: float
     block_id: str | None = None
     round_index: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
 
 
 @dataclass(slots=True)

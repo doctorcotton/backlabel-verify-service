@@ -374,6 +374,8 @@ class AgentOrchestratorUseCase:
                 duration_ms=float(payload["duration_ms"]),
                 block_id=str(payload["block_id"]) if payload.get("block_id") is not None else None,
                 round_index=int(payload["round_index"]) if payload.get("round_index") is not None else None,
+                prompt_tokens=int(payload["prompt_tokens"]) if payload.get("prompt_tokens") is not None else None,
+                completion_tokens=int(payload["completion_tokens"]) if payload.get("completion_tokens") is not None else None,
             )
             for payload in metric_payloads
         ]
