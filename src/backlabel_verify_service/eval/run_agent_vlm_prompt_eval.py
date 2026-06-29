@@ -31,10 +31,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="可选，将 summary + failures 写入 JSON 文件",
     )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=None,
+        help="并行样本数，默认读 EVAL_BENCHMARK_CONCURRENCY 或 1",
+    )
     return parser
 
 
-async def _main_async(manifest_path: Path, output_path: Path | None) -> int:
+async def _main_async(manifest_path: Path, output_path: Path | None, concurrency: int | None) -> int:
     samples = load_benchmark_manifest(manifest_path)
     validation_errors = validate_live_samples(samples)
     if validation_errors:
@@ -44,16 +50,27 @@ async def _main_async(manifest_path: Path, output_path: Path | None) -> int:
 
     provider_names = [client.provider_name for client in AgentOcrProviderRegistry().list_clients()]
 
-    summary, failures = await run_prompt_benchmark(
+    summary, results, failures = await run_prompt_benchmark(
         samples=samples,
         service_factory=lambda _sample: VerificationApplicationService.build_agent_field_eval(),
         provider_metadata={
-            "model": os.getenv("AGENT_MANAGER_MODEL") or os.getenv("OPENAI_MODEL") or "unknown",
-            "baseUrl": os.getenv("AGENT_MANAGER_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "unknown",
+            "locatorModel": os.getenv("AGENT_LOCATOR_MODEL")
+            or os.getenv("AGENT_MANAGER_MODEL")
+            or os.getenv("OPENAI_MODEL")
+            or "unknown",
+            "model": os.getenv("AGENT_LOCATOR_MODEL")
+            or os.getenv("AGENT_MANAGER_MODEL")
+            or os.getenv("OPENAI_MODEL")
+            or "unknown",
+            "baseUrl": os.getenv("AGENT_LOCATOR_BASE_URL")
+            or os.getenv("AGENT_MANAGER_BASE_URL")
+            or os.getenv("OPENAI_BASE_URL")
+            or "unknown",
         },
         provider_names_for_sample=lambda _sample: provider_names,
+        concurrency=concurrency,
     )
-    report = {"summary": summary, "failures": failures}
+    report = {"summary": summary, "results": results, "failures": failures}
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,7 +80,7 @@ async def _main_async(manifest_path: Path, output_path: Path | None) -> int:
 
 def main() -> None:
     args = _build_parser().parse_args()
-    raise SystemExit(asyncio.run(_main_async(args.manifest, args.output)))
+    raise SystemExit(asyncio.run(_main_async(args.manifest, args.output, args.concurrency)))
 
 
 if __name__ == "__main__":

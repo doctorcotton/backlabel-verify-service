@@ -4,7 +4,11 @@ from pathlib import Path
 
 from backlabel_verify_service.application.models import TaskKind, TaskStatus, VerificationTask
 from backlabel_verify_service.domain.models import PipelineProfile, VerificationError
-from backlabel_verify_service.eval.agent_vlm_verbatim_benchmark import load_benchmark_manifest, run_prompt_benchmark
+from backlabel_verify_service.eval.agent_vlm_verbatim_benchmark import (
+    _summarize_tokens_by_stage,
+    load_benchmark_manifest,
+    run_prompt_benchmark,
+)
 
 FIXTURE_MANIFEST_PATH = Path("tests/fixtures/agent_vlm_verbatim/manifest.json")
 
@@ -12,6 +16,12 @@ FIXTURE_MANIFEST_PATH = Path("tests/fixtures/agent_vlm_verbatim/manifest.json")
 class FailedPromptEvalService:
     def __init__(self) -> None:
         self._task: VerificationTask | None = None
+        from backlabel_verify_service.observability.telemetry import InMemoryTelemetryRecorder
+
+        class _UseCase:
+            telemetry_recorder = InMemoryTelemetryRecorder()
+
+        self._use_case = _UseCase()
 
     async def submit_agent_verification_task(
         self,
@@ -54,7 +64,7 @@ class FailedPromptEvalService:
 async def test_run_prompt_benchmark_serializes_verification_error_without_model_dump() -> None:
     sample = load_benchmark_manifest(FIXTURE_MANIFEST_PATH)[0]
 
-    summary, failures = await run_prompt_benchmark(
+    summary, results, failures = await run_prompt_benchmark(
         samples=[sample],
         service_factory=lambda _sample: FailedPromptEvalService(),
         provider_metadata={"model": "kimi-k2.6", "baseUrl": "https://api.moonshot.cn/v1"},
@@ -64,15 +74,29 @@ async def test_run_prompt_benchmark_serializes_verification_error_without_model_
     assert summary["sampleCount"] == 0
     assert summary["taskFailureCount"] == 1
     assert summary["recognitionFailureCount"] == 0
-    assert failures == [
-        {
-            "failureType": "task_error",
-            "sampleId": sample.sample_id,
-            "taskStatus": "FAILED",
-            "error": {
-                "code": "TASK_EXECUTION_FAILED",
-                "message": "tool failed",
-                "retryable": False,
-            },
-        }
-    ]
+    assert results == []
+    assert failures[0]["failureType"] == "task_error"
+    assert failures[0]["sampleId"] == sample.sample_id
+    assert failures[0]["taskStatus"] == "FAILED"
+    assert failures[0]["error"] == {
+        "code": "TASK_EXECUTION_FAILED",
+        "message": "tool failed",
+        "retryable": False,
+    }
+    assert "elapsedMs" in failures[0]
+    assert "stageBreakdownMs" in failures[0]
+    assert "tokenUsage" in failures[0]
+
+
+def test_summarize_tokens_by_stage_groups_prompt_and_completion() -> None:
+    rows = _summarize_tokens_by_stage(
+        [
+            {"stage_name": "field_region_candidates", "prompt_tokens": 100, "completion_tokens": 20},
+            {"stage_name": "field_provider_matrix", "prompt_tokens": 80, "completion_tokens": 40},
+            {"stage_name": "field_region_candidates", "prompt_tokens": 50, "completion_tokens": 10},
+        ]
+    )
+    assert rows[0]["stageName"] == "field_region_candidates"
+    assert rows[0]["promptTokens"] == 150
+    assert rows[0]["completionTokens"] == 30
+    assert rows[0]["totalTokens"] == 180

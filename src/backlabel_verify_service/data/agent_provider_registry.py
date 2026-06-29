@@ -3,8 +3,11 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from backlabel_verify_service.application.ports import VisionModelClient
+from backlabel_verify_service.data.agent_env_config import agent_ocr_cache_dir
+from backlabel_verify_service.data.cached_vision_model_client import CachedVisionModelClient
 from backlabel_verify_service.data.consensus_provider_registry import (
     DEFAULT_KIMI_BASE_URL,
     DEFAULT_KIMI_MODEL,
@@ -34,8 +37,10 @@ class AgentOcrProviderRegistry:
         return list(self._clients)
 
     def _build_default_clients(self) -> list[VisionModelClient]:
-        return [
-            OpenAiCompatibleVisionModelClient(
+        cache_dir = agent_ocr_cache_dir()
+        clients: list[VisionModelClient] = []
+        for spec in self._load_specs():
+            client: VisionModelClient = OpenAiCompatibleVisionModelClient(
                 provider_name=spec.name,
                 api_key=spec.api_key,
                 base_url=spec.base_url,
@@ -43,8 +48,14 @@ class AgentOcrProviderRegistry:
                 api_mode=spec.api_mode,
                 image_input_mode=spec.image_input_mode,
             )
-            for spec in self._load_specs()
-        ]
+            if cache_dir:
+                client = CachedVisionModelClient(
+                    inner=client,
+                    cache_dir=Path(cache_dir),
+                    model=spec.model,
+                )
+            clients.append(client)
+        return clients
 
     def _load_specs(self) -> list[AgentProviderSpec]:
         raw_specs = os.getenv("AGENT_OCR_PROVIDER_SPECS", "").strip()

@@ -133,7 +133,7 @@ async def test_agent_vlm_verbatim_fixture_eval_generates_stable_metrics() -> Non
     def provider_names(sample: BenchmarkSample) -> list[str]:
         return [result.provider_name for result in StubFieldWorkflowRuntime(sample)._build_provider_results()]
 
-    summary, failures = await run_prompt_benchmark(
+    summary, _results, failures = await run_prompt_benchmark(
         samples=samples,
         service_factory=service_factory,
         provider_metadata=StubFieldWorkflowRuntime.provider_metadata,

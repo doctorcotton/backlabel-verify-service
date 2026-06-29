@@ -206,11 +206,14 @@ class VisionModelRequest:
     image_mime_type: str
     json_schema_name: str
     json_schema: dict[str, object]
+    field_key: str | None = None
 
 
 @dataclass(slots=True)
 class VisionModelResponse:
     output_text: str
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
 
 
 @dataclass(slots=True)

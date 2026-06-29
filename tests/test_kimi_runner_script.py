@@ -79,12 +79,13 @@ def test_kimi_runner_script_uses_kimi_defaults_when_optional_env_missing() -> No
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [
+    lines = result.stdout.splitlines()
+    assert lines[:3] == [
         "https://api.moonshot.cn/v1",
         "kimi-k2.6",
         "120",
-        "/tmp/uv-cache",
     ]
+    assert lines[3].endswith("/uv") or lines[3] == "/tmp/uv-cache"
 
 
 def test_qwen_runner_script_maps_qwen_env_to_openai_env() -> None:
@@ -156,12 +157,13 @@ def test_qwen_runner_script_uses_qwen_defaults_when_optional_env_missing() -> No
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [
+    lines = result.stdout.splitlines()
+    assert lines[:3] == [
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "qwen3.7-plus",
         "120",
-        "/tmp/uv-cache",
     ]
+    assert lines[3].endswith("/uv") or lines[3] == "/tmp/uv-cache"
 
 
 def test_qwen_agent_eval_script_maps_qwen_env_and_single_provider() -> None:

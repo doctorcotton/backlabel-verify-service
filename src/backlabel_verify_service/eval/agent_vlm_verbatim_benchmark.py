@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 
 from backlabel_verify_service.application.service import VerificationApplicationService
+from backlabel_verify_service.data.agent_env_config import eval_benchmark_concurrency
 from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedFieldInput, VerificationStatus
 from backlabel_verify_service.domain.verification import build_character_diffs
 from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
+from backlabel_verify_service.observability.api_cache_stats import api_cache_stats
 
 DEFAULT_EVAL_MANIFEST_PATH = Path("eval/agent_vlm_verbatim/manifest.json")
 MIN_LIVE_IMAGE_DIMENSION = 32
@@ -48,6 +52,64 @@ def _compute_tag_pass_rate(results: list[dict[str, object]], tag: str) -> float:
         if all([item["recognizedOk"], item["statusOk"], item["diffsOk"], item["diffSpansOk"], item["bboxOk"]])
     ]
     return len(passed) / len(tagged_results)
+
+
+def _group_stage_metrics(metrics: list[dict[str, object]]) -> list[dict[str, object]]:
+    grouped: dict[tuple[object, ...], dict[str, object]] = {}
+    for metric in metrics:
+        key = (metric.get("stage_name"), metric.get("provider_name"), metric.get("round_index"))
+        entry = grouped.setdefault(
+            key,
+            {
+                "stageName": metric.get("stage_name"),
+                "providerName": metric.get("provider_name"),
+                "roundIndex": metric.get("round_index"),
+                "durationMs": 0.0,
+                "promptTokens": 0,
+                "completionTokens": 0,
+            },
+        )
+        entry["durationMs"] = float(entry["durationMs"]) + float(metric.get("duration_ms") or 0)
+        if metric.get("prompt_tokens") is not None:
+            entry["promptTokens"] = int(entry["promptTokens"]) + int(metric["prompt_tokens"])
+        if metric.get("completion_tokens") is not None:
+            entry["completionTokens"] = int(entry["completionTokens"]) + int(metric["completion_tokens"])
+    rows = list(grouped.values())
+    rows.sort(key=lambda row: float(row["durationMs"]), reverse=True)
+    return [{**row, "durationMs": round(float(row["durationMs"]), 3)} for row in rows]
+
+
+def _summarize_token_usage(metrics: list[dict[str, object]]) -> dict[str, int]:
+    prompt_total = 0
+    completion_total = 0
+    for metric in metrics:
+        if metric.get("prompt_tokens") is not None:
+            prompt_total += int(metric["prompt_tokens"])
+        if metric.get("completion_tokens") is not None:
+            completion_total += int(metric["completion_tokens"])
+    return {
+        "promptTokens": prompt_total,
+        "completionTokens": completion_total,
+        "totalTokens": prompt_total + completion_total,
+    }
+
+
+def _summarize_tokens_by_stage(metrics: list[dict[str, object]]) -> list[dict[str, object]]:
+    grouped: dict[str, dict[str, int]] = {}
+    for metric in metrics:
+        stage_name = str(metric.get("stage_name") or "unknown")
+        entry = grouped.setdefault(
+            stage_name,
+            {"promptTokens": 0, "completionTokens": 0, "totalTokens": 0},
+        )
+        if metric.get("prompt_tokens") is not None:
+            entry["promptTokens"] += int(metric["prompt_tokens"])
+        if metric.get("completion_tokens") is not None:
+            entry["completionTokens"] += int(metric["completion_tokens"])
+        entry["totalTokens"] = entry["promptTokens"] + entry["completionTokens"]
+    rows = [{"stageName": stage_name, **values} for stage_name, values in grouped.items()]
+    rows.sort(key=lambda row: row["totalTokens"], reverse=True)
+    return rows
 
 
 def load_benchmark_manifest(manifest_path: Path | None = None) -> list[BenchmarkSample]:
@@ -112,6 +174,7 @@ async def _run_benchmark_sample(
     service_factory,
     provider_names_for_sample,
     provider_metadata: dict[str, str],
+    image_bytes_cache: dict[Path, bytes],
 ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
     bind_run_metadata(
         sampleId=sample.sample_id,
@@ -120,10 +183,17 @@ async def _run_benchmark_sample(
         providers=provider_names_for_sample(sample) if callable(provider_names_for_sample) else [],
     )
     service = service_factory(sample)
+    telemetry = service._use_case.telemetry_recorder
+    metrics_offset = len(telemetry.provider_stage_metrics)
+    token_offset = len(telemetry.provider_token_usage)
     start = perf_counter()
+    file_bytes = image_bytes_cache.get(sample.image_path)
+    if file_bytes is None:
+        file_bytes = sample.image_path.read_bytes()
+        image_bytes_cache[sample.image_path] = file_bytes
     task = await service.submit_agent_verification_task(
         filename=sample.image_path.name,
-        file_bytes=sample.image_path.read_bytes(),
+        file_bytes=file_bytes,
         content_type=resolve_content_type(sample.image_path),
         expected_fields=[
             ExpectedFieldInput(
@@ -140,6 +210,10 @@ async def _run_benchmark_sample(
     await service.run_task(task.task_id)
     finished_task = await service.get_task(task.task_id)
     elapsed_ms = (perf_counter() - start) * 1000
+    stage_metrics = telemetry.provider_stage_metrics[metrics_offset:]
+    token_metrics = telemetry.provider_token_usage[token_offset:]
+    stage_breakdown = _group_stage_metrics(stage_metrics + token_metrics)
+    token_usage = _summarize_token_usage(stage_metrics + token_metrics)
 
     if finished_task is None or finished_task.verification is None or not finished_task.artifacts:
         return None, {
@@ -147,6 +221,9 @@ async def _run_benchmark_sample(
             "sampleId": sample.sample_id,
             "taskStatus": None if finished_task is None else finished_task.status.value,
             "error": None if finished_task is None else _serialize_verification_error(finished_task.error),
+            "elapsedMs": round(elapsed_ms, 3),
+            "stageBreakdownMs": stage_breakdown,
+            "tokenUsage": token_usage,
         }
 
     referee_invoked = any(
@@ -190,6 +267,9 @@ async def _run_benchmark_sample(
             "diffSpans": item.mismatch_location.diff_spans if item.mismatch_location is not None else None,
             "selectedProviderName": item.evidence.provider_name if item.evidence is not None else None,
             "providerNames": provider_names_for_sample(sample) if callable(provider_names_for_sample) else [],
+            "elapsedMs": round(elapsed_ms, 3),
+            "stageBreakdownMs": stage_breakdown,
+            "tokenUsage": token_usage,
         }
 
     result = {
@@ -207,6 +287,8 @@ async def _run_benchmark_sample(
         "baseUrl": provider_metadata["baseUrl"],
         "elapsedMs": round(elapsed_ms, 3),
         "refereeInvoked": referee_invoked,
+        "stageBreakdownMs": stage_breakdown,
+        "tokenUsage": token_usage,
     }
     return result, failure
 
@@ -217,32 +299,94 @@ async def run_prompt_benchmark(
     service_factory,
     provider_metadata: dict[str, str],
     provider_names_for_sample,
-) -> tuple[dict[str, object], list[dict[str, object]]]:
+    concurrency: int | None = None,
+) -> tuple[dict[str, object], list[dict[str, object]], list[dict[str, object]]]:
     failures: list[dict[str, object]] = []
     results: list[dict[str, object]] = []
+    resolved_concurrency = concurrency if concurrency is not None else eval_benchmark_concurrency()
+    semaphore = asyncio.Semaphore(max(1, resolved_concurrency))
+    image_bytes_cache: dict[Path, bytes] = {}
+    api_cache_stats.reset()
+    benchmark_started = perf_counter()
+    all_stage_metrics: list[dict[str, object]] = []
 
-    for sample in samples:
-        result, failure = await _run_benchmark_sample(
-            sample=sample,
-            service_factory=service_factory,
-            provider_names_for_sample=provider_names_for_sample,
-            provider_metadata=provider_metadata,
-        )
+    async def _run_one(sample: BenchmarkSample) -> tuple[dict[str, object] | None, dict[str, object] | None]:
+        async with semaphore:
+            return await _run_benchmark_sample(
+                sample=sample,
+                service_factory=service_factory,
+                provider_names_for_sample=provider_names_for_sample,
+                provider_metadata=provider_metadata,
+                image_bytes_cache=image_bytes_cache,
+            )
+
+    sample_outcomes = await asyncio.gather(*[_run_one(sample) for sample in samples])
+    for result, failure in sample_outcomes:
         if failure is not None:
             failures.append(failure)
+            for stage in failure.get("stageBreakdownMs") or []:
+                if stage.get("promptTokens") is not None or stage.get("completionTokens") is not None:
+                    all_stage_metrics.append(
+                        {
+                            "stage_name": stage.get("stageName"),
+                            "prompt_tokens": stage.get("promptTokens"),
+                            "completion_tokens": stage.get("completionTokens"),
+                        }
+                    )
         if result is None:
             continue
         results.append(result)
+        for stage in result.get("stageBreakdownMs") or []:
+            if stage.get("promptTokens") is not None or stage.get("completionTokens") is not None:
+                all_stage_metrics.append(
+                    {
+                        "stage_name": stage.get("stageName"),
+                        "prompt_tokens": stage.get("promptTokens"),
+                        "completion_tokens": stage.get("completionTokens"),
+                    }
+                )
+
+    total_wall_ms = (perf_counter() - benchmark_started) * 1000
+    aggregate_stage_ms: dict[str, float] = defaultdict(float)
+    aggregate_token_usage = {"promptTokens": 0, "completionTokens": 0, "totalTokens": 0}
+    for item in results:
+        token_usage = item.get("tokenUsage") or {}
+        aggregate_token_usage["promptTokens"] += int(token_usage.get("promptTokens") or 0)
+        aggregate_token_usage["completionTokens"] += int(token_usage.get("completionTokens") or 0)
+        aggregate_token_usage["totalTokens"] += int(token_usage.get("totalTokens") or 0)
+        for stage in item.get("stageBreakdownMs") or []:
+            aggregate_stage_ms[str(stage["stageName"])] += float(stage["durationMs"])
 
     total = len(results)
     task_failure_count = sum(1 for failure in failures if failure.get("failureType") == "task_error")
     recognition_failure_count = sum(1 for failure in failures if failure.get("failureType") == "recognition_mismatch")
     referee_invoked_count = sum(1 for item in results if item.get("refereeInvoked"))
+    langsmith_project = os.getenv("LANGSMITH_PROJECT")
+    tokens_by_stage = _summarize_tokens_by_stage(all_stage_metrics)
+    sample_count_for_tokens = len(results) + sum(
+        1 for failure in failures if failure.get("tokenUsage")
+    )
     summary = {
         "sampleCount": total,
         "taskFailureCount": task_failure_count,
         "recognitionFailureCount": recognition_failure_count,
         "refereeInvokedCount": referee_invoked_count,
+        "benchmarkConcurrency": max(1, resolved_concurrency),
+        "totalWallMs": round(total_wall_ms, 3),
+        "avgSampleMs": round(total_wall_ms / len(samples), 3) if samples else 0.0,
+        "aggregateStageMs": {
+            stage_name: round(duration_ms, 3)
+            for stage_name, duration_ms in sorted(aggregate_stage_ms.items(), key=lambda item: item[1], reverse=True)
+        },
+        "aggregateTokenUsage": aggregate_token_usage,
+        "tokensByStage": tokens_by_stage,
+        "tokensPerSampleAvg": round(
+            aggregate_token_usage["totalTokens"] / sample_count_for_tokens,
+            1,
+        )
+        if sample_count_for_tokens
+        else 0.0,
+        "cacheHitRate": api_cache_stats.snapshot(),
         "verbatim_recognition_accuracy": sum(1 for item in results if item["recognizedOk"]) / total if total else 0.0,
         "verification_decision_accuracy": sum(1 for item in results if item["statusOk"]) / total if total else 0.0,
         "diff_span_accuracy": sum(1 for item in results if item["diffsOk"]) / total if total else 0.0,
@@ -259,7 +403,8 @@ async def run_prompt_benchmark(
         "providers": sorted({provider for item in results for provider in item["providerNames"]}),
         "models": sorted({item["model"] for item in results}),
         "baseUrls": sorted({item["baseUrl"] for item in results}),
-        "langsmithProject": os.getenv("LANGSMITH_PROJECT"),
+        "langsmithProject": langsmith_project,
+        "langsmithProjectUrl": f"https://smith.langchain.com/o/default/projects/p/{langsmith_project}" if langsmith_project else None,
         "langsmithTracingEnabled": os.getenv("LANGSMITH_TRACING", "").strip().lower() in {"1", "true", "yes", "on"},
     }
-    return summary, failures
+    return summary, results, failures
