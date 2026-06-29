@@ -30,6 +30,9 @@ paddle = [
   "paddlepaddle==3.3.0",
   "paddleocr",
 ]
+observability = [
+  "langsmith>=0.3.0,<1.0.0",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

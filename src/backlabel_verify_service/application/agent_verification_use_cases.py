@@ -17,6 +17,7 @@ from backlabel_verify_service.application.ports import (
     SourceDocumentPreprocessor,
 )
 from backlabel_verify_service.data.prompt_registry import build_manifest_digest
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.domain.models import (
     BoundingBox,
     CanonicalExtractionItem,
@@ -67,6 +68,7 @@ class AgentOrchestratorUseCase:
         self._prompt_registry = prompt_registry
         self._field_workflow_runtime = field_workflow_runtime
 
+    @traceable_stage("agent_field_execute", run_type="chain")
     async def execute(
         self,
         *,
@@ -78,6 +80,7 @@ class AgentOrchestratorUseCase:
         debug: bool,
         trace_id: str = "agent-trace",
     ) -> AgentVerificationExecutionResult:
+        bind_run_metadata(trace_id=trace_id, document_id=document_id, pipeline_profile=PipelineProfile.AGENT_VLM_ONLY.value)
         stage_artifacts: list[StageArtifact] = []
         stage_metrics: list[StageMetric] = []
         provider_events: list[dict[str, object]] = []

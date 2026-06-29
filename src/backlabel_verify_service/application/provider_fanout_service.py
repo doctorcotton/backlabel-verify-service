@@ -7,6 +7,7 @@ from time import perf_counter
 from backlabel_verify_service.application.models import VisionModelRequest
 from backlabel_verify_service.application.pipeline_registry import StageMetric
 from backlabel_verify_service.application.ports import VisionModelClient
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 
 
 @dataclass(slots=True, frozen=True)
@@ -19,6 +20,7 @@ class ProviderFanoutResponse:
 
 class ProviderFanoutService:
     # 多 provider 并发只收口在这里，字段流和块流都复用同一套隔离与计时逻辑。
+    @traceable_stage("provider_ocr_fanout", run_type="tool")
     async def execute(
         self,
         *,
@@ -28,6 +30,12 @@ class ProviderFanoutService:
         block_id: str | None = None,
         round_index: int | None = None,
     ) -> tuple[list[ProviderFanoutResponse], list[StageMetric]]:
+        bind_run_metadata(
+            stage_name=stage_name,
+            block_id=block_id,
+            round_index=round_index,
+            provider_names=[provider.provider_name for provider in providers],
+        )
         results = await asyncio.gather(
             *[
                 self._invoke_provider(

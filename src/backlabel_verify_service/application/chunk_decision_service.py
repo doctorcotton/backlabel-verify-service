@@ -8,6 +8,7 @@ from backlabel_verify_service.application.models import (
     ProviderRegionOcrResult,
 )
 from backlabel_verify_service.application.ports import ChunkRefereeGateway
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 
 
 @dataclass(slots=True, frozen=True)
@@ -21,12 +22,14 @@ class ChunkDecisionService:
     def __init__(self, referee_gateway: ChunkRefereeGateway | None = None) -> None:
         self._referee_gateway = referee_gateway
 
+    @traceable_stage("block_decide", run_type="chain")
     async def decide(
         self,
         *,
         matrix: ChunkOcrMatrix,
         trace_id: str,
     ) -> ChunkDecisionOutcome:
+        bind_run_metadata(trace_id=trace_id, chunk_id=matrix.chunk.chunk_id, chunk_type=matrix.chunk.chunk_type)
         if matrix.chunk.ignore:
             return ChunkDecisionOutcome(
                 chunk_id=matrix.chunk.chunk_id,

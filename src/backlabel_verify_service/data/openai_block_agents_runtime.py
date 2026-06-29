@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from backlabel_verify_service.application.chunk_decision_service import ChunkDecisionService
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.application.models import (
     BlockAgentExecution,
     BlockPlan,
@@ -172,6 +173,7 @@ class OpenAiAgentsChunkRefereeGateway:
         self._prompt_registry = prompt_registry
         self._model_config = model_config
 
+    @traceable_stage("block_referee_decide", run_type="llm")
     async def decide(
         self,
         *,
@@ -179,6 +181,7 @@ class OpenAiAgentsChunkRefereeGateway:
         provider_results: list[ProviderRegionOcrResult],
         trace_id: str,
     ):
+        bind_run_metadata(trace_id=trace_id, chunk_id=chunk.chunk_id, chunk_type=chunk.chunk_type)
         Agent, Runner, ModelSettings = self._import_agents()
         agent = Agent(
             name="Block Referee Agent",
@@ -253,6 +256,7 @@ class OpenAiAgentsBlockWorkflowRuntime:
         self._provider_fanout_service = provider_fanout_service
         self._chunk_decision_service = chunk_decision_service
 
+    @traceable_stage("block_run", run_type="chain")
     async def run_document(
         self,
         *,
@@ -263,6 +267,7 @@ class OpenAiAgentsBlockWorkflowRuntime:
         debug: bool,
         task_log_manager: TaskLogManager | None = None,
     ) -> BlockAgentExecution:
+        bind_run_metadata(trace_id=trace_id, task_id=task_id, image_mime_type=image_mime_type)
         del debug
         Agent, Runner, ModelSettings, function_tool = self._import_agents()
         plan_holder: dict[str, BlockPlan | None] = {"plan": None}

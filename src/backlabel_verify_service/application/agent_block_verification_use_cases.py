@@ -15,6 +15,7 @@ from backlabel_verify_service.application.ports import (
     TaskLogManagerFactory,
 )
 from backlabel_verify_service.data.prompt_registry import build_manifest_digest
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.domain.models import (
     ExpectedFieldInput,
     FieldVerificationResult,
@@ -64,6 +65,7 @@ class AgentBlockOrchestratorUseCase:
         self._block_verification_input_assembler = block_verification_input_assembler
         self._task_log_manager_factory = task_log_manager_factory
 
+    @traceable_stage("agent_block_execute", run_type="chain")
     async def execute(
         self,
         *,
@@ -76,6 +78,12 @@ class AgentBlockOrchestratorUseCase:
         debug: bool,
         trace_id: str = "agent-block-trace",
     ) -> AgentBlockVerificationExecutionResult:
+        bind_run_metadata(
+            trace_id=trace_id,
+            task_id=task_id,
+            document_id=document_id,
+            pipeline_profile=PipelineProfile.AGENT_BLOCK_VLM.value,
+        )
         stage_artifacts: list[StageArtifact] = []
         stage_metrics: list[StageMetric] = []
         provider_events: list[dict[str, object]] = []
@@ -121,6 +129,22 @@ class AgentBlockOrchestratorUseCase:
                 },
             )
         )
+        if prepared_source.preprocessed:
+            stage_artifacts.append(
+                StageArtifact(
+                    stage_name="svg_to_png",
+                    provider_name=prepared_source.preprocessor_name or "source-document-preprocessor",
+                    content_type=prepared_source.content_type,
+                    content=prepared_source.file_bytes,
+                    always_include=debug,
+                    summary={
+                        "sourceFilename": filename,
+                        "targetFilename": prepared_source.filename,
+                        "sourceContentType": self._resolve_content_type(content_type),
+                        "targetContentType": prepared_source.content_type,
+                    },
+                )
+            )
         stage_metrics.append(
             _stage_metric(
                 WorkflowStage.NORMALIZE.value,

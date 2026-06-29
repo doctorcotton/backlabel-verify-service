@@ -8,6 +8,7 @@ from PIL import Image
 
 from backlabel_verify_service.application.ports import ArtifactContentStore
 from backlabel_verify_service.application.models import BlockPlan, BoundingBox, SplitChunkArtifact
+from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 
 
 class PillowBlockSplitExecutor:
@@ -17,6 +18,7 @@ class PillowBlockSplitExecutor:
     def __init__(self, artifact_content_store: ArtifactContentStore | None = None) -> None:
         self._artifact_content_store = artifact_content_store
 
+    @traceable_stage("block_split_plan", run_type="tool")
     async def split(
         self,
         *,
@@ -26,7 +28,8 @@ class PillowBlockSplitExecutor:
         task_id: str,
         trace_id: str,
     ) -> list[SplitChunkArtifact]:
-        del image_mime_type, trace_id
+        bind_run_metadata(trace_id=trace_id, task_id=task_id, chunk_count=len(block_plan.chunks))
+        del image_mime_type
         image = Image.open(io.BytesIO(image_bytes))
         self._validate_plan(block_plan)
         results: list[SplitChunkArtifact] = []
