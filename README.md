@@ -111,9 +111,14 @@ cp .env.agents.example .env.agents.local
 
 | 变量 | 用途 |
 |---|---|
-| `AGENT_MANAGER_*` | 字段定位 / block 规划等 manager 调用 |
+| `AGENT_LOCATOR_*` | 字段区域定位（可与 OCR 使用不同模型） |
+| `AGENT_MANAGER_*` | manager agent / block 规划 |
 | `AGENT_REFEREE_*` | 多 provider 结果裁判 |
 | `AGENT_OCR_PROVIDER_SPECS` | JSON 数组，定义 fanout OCR provider 列表 |
+| `AGENT_DETECT_MAX_SIDE` / `AGENT_OCR_CROP_MAX_SIDE` | 定位/OCR 输入图最长边，控制 token |
+| `AGENT_MAX_OCR_CANDIDATES` | locate 后 OCR 的候选数上限 |
+| `AGENT_REGION_DETECT_CACHE_DIR` | 定位结果磁盘缓存（测评/生产共用） |
+| `EVAL_BENCHMARK_CONCURRENCY` | 测评并行样本数（仅 harness） |
 | `LANGSMITH_*` | 可选 tracing（见下文） |
 
 阿里云 DashScope（Qwen）需将 `*_API_MODE` 设为 `chat_completions`，base URL 一般为 `https://dashscope.aliyuncs.com/compatible-mode/v1`。
@@ -151,13 +156,7 @@ export LANGSMITH_PROJECT=backlabel-verify-eval
 ./scripts/run_qwen_agent_vlm_prompt_eval.sh
 ```
 
-打开 LangSmith → 对应 Project → Traces，即可看到 `eval_sample` → `agent_field_execute` / `field_region_detect` / `provider_ocr_fanout` / `field_referee_decide` 等层级。
-
-说明：
-
-- 未设置 `LANGSMITH_TRACING=true` 时装饰器为零开销 no-op
-- trace 输入已脱敏，不会上传 PNG bytes 或 API key
-- 测评日志中的 `[non-fatal] Tracing client error 401` 来自 openai-agents 内置 tracing，与 LangSmith 无关；可在其文档中按需关闭
+打开 LangSmith → 对应 Project → Traces，即可看到 `eval_sample` → `field_region_detect` / `provider_ocr` / `field_referee_decide` 等层级。测评 JSON 报告现含 `results[].stageBreakdownMs` 与 `tokenUsage`，可与 LangSmith waterfall 对照。
 
 ## 备注
 

@@ -1,0 +1,884 @@
+{
+  "meta": {
+    "provider": "qwen",
+    "model": "qwen3.7-plus",
+    "sampleCount": 12,
+    "totalWallMs": 283738.0,
+    "avgSampleMs": 23644.8
+  },
+  "aggregateStageMs": {
+    "field_region_candidates": 152500.8,
+    "field_provider_matrix": 128237.6,
+    "field_region_crop": 2343.4,
+    "compare_fields": 8.0,
+    "field_referee_decision": 1.4,
+    "agent_prompt_manifest": 0.9,
+    "fuse_transcript": 0.8,
+    "normalize": 0.3
+  },
+  "aggregateByFieldKeyMs": {
+    "ingredients": 72154.2,
+    "standard_and_storage": 50681.8,
+    "product_type": 33108.8,
+    "promo_copy": 23418.4,
+    "nutrition_label_column": 21638.8,
+    "nutrition_main_table": 21263.2,
+    "nutrition_value_column": 16248.6,
+    "shelf_life": 15986.9,
+    "nutrition_nrv": 15359.0,
+    "health_warning": 13876.9
+  },
+  "samples": [
+    {
+      "sampleId": "baola_bear_npj_classic_v2_shelf_life_pass",
+      "fieldKey": "shelf_life",
+      "imagePath": "eval/agent_vlm_verbatim/samples/baola_bear_npj_classic_v2.png",
+      "textLen": 23,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 15986.9,
+      "instrumentedStageMs": 15537.7,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 9901.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 87.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.3,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.8,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 5548.3,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "baola_bear_npj_classic_v2_product_type_pass",
+      "fieldKey": "product_type",
+      "imagePath": "eval/agent_vlm_verbatim/samples/baola_bear_npj_classic_v2.png",
+      "textLen": 18,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 33108.8,
+      "instrumentedStageMs": 33096.2,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 15015.7,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 280.7,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 17799.3,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "baola_bear_npj_classic_v2_ingredients_pass",
+      "fieldKey": "ingredients",
+      "imagePath": "eval/agent_vlm_verbatim/samples/baola_bear_npj_classic_v2.png",
+      "textLen": 100,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 32785.3,
+      "instrumentedStageMs": 32765.7,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 5446.4,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 2,
+          "durationMs": 10611.4,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 211.8,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.7,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 16495.0,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "baola_bear_npj_classic_v2_standard_and_storage_pass",
+      "fieldKey": "standard_and_storage",
+      "imagePath": "eval/agent_vlm_verbatim/samples/baola_bear_npj_classic_v2.png",
+      "textLen": 276,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 23479.7,
+      "instrumentedStageMs": 23463.1,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 4231.5,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 2,
+          "durationMs": 8589.4,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 224.7,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 10417.2,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "baola_bear_npj_classic_v2_health_warning_pass",
+      "fieldKey": "health_warning",
+      "imagePath": "eval/agent_vlm_verbatim/samples/baola_bear_npj_classic_v2.png",
+      "textLen": 44,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 13876.9,
+      "instrumentedStageMs": 13863.4,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 6960.4,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 94.7,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 6808.0,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "qingning_sugar_backlabel_ingredients_pass",
+      "fieldKey": "ingredients",
+      "imagePath": "eval/agent_vlm_verbatim/samples/qingning_sugar_backlabel.png",
+      "textLen": 67,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 39368.9,
+      "instrumentedStageMs": 39346.4,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 17297.9,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 2,
+          "durationMs": 8702.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 515.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.9,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 12830.1,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "qingning_sugar_backlabel_nutrition_label_column_pass",
+      "fieldKey": "nutrition_label_column",
+      "imagePath": "eval/agent_vlm_verbatim/samples/qingning_sugar_backlabel.png",
+      "textLen": 21,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 21638.8,
+      "instrumentedStageMs": 21615.2,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 10059.7,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 186.4,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.3,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 2.8,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 11365.7,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "qingning_sugar_backlabel_nutrition_main_table_pass",
+      "fieldKey": "nutrition_main_table",
+      "imagePath": "eval/agent_vlm_verbatim/samples/qingning_sugar_backlabel.png",
+      "textLen": 69,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 21263.2,
+      "instrumentedStageMs": 21248.7,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 12551.5,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 99.9,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.6,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 8596.4,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "qingning_sugar_backlabel_nutrition_nrv_pass",
+      "fieldKey": "nutrition_nrv",
+      "imagePath": "eval/agent_vlm_verbatim/samples/qingning_sugar_backlabel.png",
+      "textLen": 11,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 15359.0,
+      "instrumentedStageMs": 15336.4,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 6812.9,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 194.6,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 8328.6,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "qingning_sugar_backlabel_nutrition_value_column_pass",
+      "fieldKey": "nutrition_value_column",
+      "imagePath": "eval/agent_vlm_verbatim/samples/qingning_sugar_backlabel.png",
+      "textLen": 30,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 16248.6,
+      "instrumentedStageMs": 16230.7,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 9168.3,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 100.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.4,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 6961.6,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "qingning_sugar_backlabel_promo_copy_pass",
+      "fieldKey": "promo_copy",
+      "imagePath": "eval/agent_vlm_verbatim/samples/qingning_sugar_backlabel.png",
+      "textLen": 305,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 23418.4,
+      "instrumentedStageMs": 23402.3,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 5013.9,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 2,
+          "durationMs": 5254.3,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 107.4,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.4,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 13026.0,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    },
+    {
+      "sampleId": "qingning_sugar_backlabel_standard_and_storage_pass",
+      "fieldKey": "standard_and_storage",
+      "imagePath": "eval/agent_vlm_verbatim/samples/qingning_sugar_backlabel.png",
+      "textLen": 619,
+      "taskStatus": "SUCCEEDED",
+      "elapsedMs": 27202.1,
+      "instrumentedStageMs": 27187.9,
+      "stages": [
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 1,
+          "durationMs": 8356.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_candidates",
+          "providerName": "field-locator-tool",
+          "roundIndex": 2,
+          "durationMs": 8528.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_region_crop",
+          "providerName": "pillow-lossless-cropper",
+          "roundIndex": null,
+          "durationMs": 241.2,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_referee_decision",
+          "providerName": "field-referee",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "agent_prompt_manifest",
+          "providerName": "prompt-registry",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "fuse_transcript",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.1,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "compare_fields",
+          "providerName": "agent-harness",
+          "roundIndex": null,
+          "durationMs": 0.7,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "normalize",
+          "providerName": "source-document-preprocessor",
+          "roundIndex": null,
+          "durationMs": 0.0,
+          "status": "succeeded"
+        },
+        {
+          "stageName": "field_provider_matrix",
+          "providerName": "qwen",
+          "roundIndex": null,
+          "durationMs": 10061.4,
+          "status": "succeeded"
+        }
+      ],
+      "error": null
+    }
+  ]
+}

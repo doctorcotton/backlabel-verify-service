@@ -55,7 +55,59 @@ export LANGSMITH_PROJECT=backlabel-verify-eval
 ./scripts/run_qwen_agent_vlm_prompt_eval.sh
 ```
 
-打开 [LangSmith](https://smith.langchain.com) → 对应 Project → 按 metadata 中的 `sampleId` 过滤 trace。
+打开 [LangSmith](https://smith.langchain.com) → 对应 Project → 按 metadata 中的 `sampleId` 过滤 trace。对比 waterfall 中 `region_detection`（定位）与 `provider_ocr`（OCR）单次耗时，定位慢时查 `AGENT_LOCATOR_MODEL` / `AGENT_DETECT_MAX_SIDE`；OCR 慢时查裁切尺寸与 provider 数量。
+
+### 基线对照（优化前后）
+
+仓库内已存档串行基线报告 [`reports/timing-probe-20260626.json`](reports/timing-probe-20260626.json)（12 样本、单 qwen、~284s 墙钟）。跑新基线：
+
+```bash
+./scripts/run_eval_baseline_serial.sh
+# 或指定输出路径：
+./scripts/run_eval_baseline_serial.sh eval/agent_vlm_verbatim/reports/baseline-serial.json
+```
+
+优化 preset 后对比同 manifest 的报告字段：
+
+| 指标 | 说明 |
+|---|---|
+| `summary.totalWallMs` | 总墙钟 |
+| `summary.aggregateStageMs` | 各阶段累计耗时 |
+| `summary.aggregateTokenUsage` | 总 prompt/completion token |
+| `summary.tokensByStage` | 按 stage 拆分 token |
+| `summary.tokensPerSampleAvg` | 平均每样本 token |
+| `summary.cacheHitRate` | 定位/OCR 磁盘缓存命中率（二次跑应接近 100%） |
+| `verbatim_recognition_accuracy` 等 | 准确率不可回退 |
+
+### 性能与 Token Eval Preset
+
+测评与生产 field agent **共用同一套运行时**，通过 env 调优。Qwen 专跑脚本 [`run_qwen_agent_vlm_prompt_eval.sh`](../../scripts/run_qwen_agent_vlm_prompt_eval.sh) 已 export 下列 preset；通用脚本 [`run_agent_vlm_prompt_eval.sh`](../../scripts/run_agent_vlm_prompt_eval.sh) 默认开启并发 3 与磁盘缓存目录。
+
+| 变量 | 测评建议 | 墙钟 | Token |
+|---|---|---|---|
+| `EVAL_BENCHMARK_CONCURRENCY` | **3**（API 宽裕可 **4**） | 样本并行 ÷3～4 | — |
+| `AGENT_OCR_PROVIDER_SPECS` | **单条** provider | 消除 fanout | OCR token ÷N |
+| `AGENT_LOCATOR_MODEL` | **`qwen-vl-plus`** 等小/fast 模型 | 定位 latency ↓ | 定位输入 ↓ |
+| OCR `model`（provider spec） | **`qwen3.7-plus`** 等精度模型 | — | OCR 质量主力 |
+| `AGENT_DETECT_MAX_SIDE` | **1600** | 定位略快 | 定位视觉 token ↓ |
+| `AGENT_LOCATOR_IMAGE_DETAIL` | **low** | 定位略快 | 定位视觉 token ↓↓ |
+| `AGENT_MAX_LOCATE_CANDIDATES` | **1** | 定位略快 | bbox 输出 ↓ |
+| `AGENT_MAX_OCR_CANDIDATES` | **1** | OCR 单次 | OCR 调用 ↓ |
+| `AGENT_OCR_CROP_MAX_SIDE` | **2048** | — | OCR 输入可控 |
+| `AGENT_OCR_IMAGE_DETAIL` | **auto**（长文本 original，其余 low） | — | OCR 视觉 token ↓ |
+| `AGENT_OCR_MAX_OUTPUT_TOKENS` | **1024** | — | completion 上限 |
+| `AGENT_REGION_DETECT_CACHE_DIR` | `eval/.cache/region-detect` | 二次跑定位 ~0 | 定位 API 省略 |
+| `AGENT_OCR_CACHE_DIR` | `eval/.cache/ocr` | 迭代 prompt 时 OCR ~0 | OCR API 省略 |
+| `AGENT_DISABLE_THINKING` | **1** | latency ↓ | thinking token ↓ |
+
+报告 JSON 含 `summary.totalWallMs`、`aggregateStageMs`、`aggregateTokenUsage`、`tokensByStage`、`tokensPerSampleAvg`、`cacheHitRate`，及每条 `results[]` 的 `stageBreakdownMs` / `tokenUsage`。
+
+```bash
+./scripts/run_qwen_agent_vlm_prompt_eval.sh --concurrency 3 \
+  --output eval/agent_vlm_verbatim/reports/qwen-$(date +%Y%m%d-%H%M%S).json
+```
+
+**预期（12 样本）**：优化 preset + 并发 3 → 墙钟 **~70–100s**；二次跑（缓存命中）→ 墙钟再降 **~50%**（定位阶段省略）。
 
 ## sample JSON 格式
 
