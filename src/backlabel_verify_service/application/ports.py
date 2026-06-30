@@ -16,6 +16,8 @@ from backlabel_verify_service.application.models import (
     DocumentBlock,
     FieldAgentExecution,
     FieldDecisionOutcome,
+    GlyphRefineResult,
+    GlyphWindow,
     LosslessCropResult,
     ParsedDocument,
     PlannedChunk,
@@ -184,6 +186,34 @@ class VisionModelClient(Protocol):
     provider_name: str
 
     async def generate_json(self, request: VisionModelRequest) -> VisionModelResponse: ...
+
+
+class GlyphWindowLocalizer(Protocol):
+    provider_name: str
+
+    async def localize(
+        self,
+        *,
+        text: str,
+        image_bytes: bytes,
+        image_mime_type: str,
+        target_indexes: list[int],
+        padding_px: int,
+    ) -> list[GlyphWindow]: ...
+
+
+class GlyphPixelRefiner(Protocol):
+    provider_name: str
+
+    async def refine(
+        self,
+        *,
+        field_key: str,
+        glyph_window: GlyphWindow,
+        candidate_chars: list[str],
+        trace_id: str,
+        provider_name: str,
+    ) -> GlyphRefineResult: ...
 
 
 class ConsensusBlockSegmenter(Protocol):

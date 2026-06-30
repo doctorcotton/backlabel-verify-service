@@ -73,6 +73,29 @@ def agent_ocr_cache_dir() -> str:
     return _read_env("AGENT_OCR_CACHE_DIR")
 
 
+def agent_enable_pixel_audit() -> bool:
+    configured = (_read_env("AGENT_ENABLE_PIXEL_AUDIT") or "1").lower()
+    return configured in {"1", "true", "yes", "on"}
+
+
+def agent_logprob_margin_threshold() -> float:
+    return read_positive_float("AGENT_LOGPROB_MARGIN_THRESHOLD", 0.2)
+
+
+def agent_audit_confusion_sets() -> list[str]:
+    raw_value = _read_env("AGENT_AUDIT_CONFUSION_SETS") or "0O,o0,1Il,5S,2Z,8B"
+    values = [value.strip() for value in raw_value.split(",")]
+    return [value for value in values if value]
+
+
+def agent_pixel_refine_padding_px() -> int:
+    return read_positive_int("AGENT_PIXEL_REFINE_PADDING_PX", 16)
+
+
+def agent_pixel_refine_max_calls_per_field() -> int:
+    return read_positive_int("AGENT_PIXEL_REFINE_MAX_CALLS_PER_FIELD", 6)
+
+
 _LONG_TEXT_FIELD_KEYS = frozenset({"ingredients", "promo_copy", "standard_and_storage"})
 
 

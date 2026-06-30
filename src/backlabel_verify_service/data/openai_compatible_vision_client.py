@@ -5,12 +5,23 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
 
-from backlabel_verify_service.application.models import VisionModelRequest, VisionModelResponse
-from backlabel_verify_service.data.agent_env_config import agent_ocr_crop_max_side, agent_ocr_max_output_tokens, resolve_ocr_image_detail
+from backlabel_verify_service.application.models import (
+    TokenLogprob,
+    TokenLogprobCandidate,
+    VisionModelRequest,
+    VisionModelResponse,
+)
+from backlabel_verify_service.data.agent_env_config import (
+    agent_enable_pixel_audit,
+    agent_ocr_crop_max_side,
+    agent_ocr_max_output_tokens,
+    resolve_ocr_image_detail,
+)
 from backlabel_verify_service.data.openai_json_compat import ensure_json_prompt_for_dashscope
 from backlabel_verify_service.data.vision_image_utils import build_preview_image
 from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
@@ -51,10 +62,13 @@ class OpenAiCompatibleVisionModelClient:
         self._image_input_mode = image_input_mode or os.getenv("OPENAI_IMAGE_INPUT_MODE") or "data_url"
         self._image_url_base = (image_url_base or os.getenv("OPENAI_IMAGE_URL_BASE") or "").rstrip("/")
         self._image_url_directory = image_url_directory or os.getenv("OPENAI_IMAGE_URL_DIRECTORY") or ""
+        self._prefer_logprobs = agent_enable_pixel_audit() and self._api_mode == "chat_completions"
 
     @traceable_stage("provider_ocr", run_type="llm")
     async def generate_json(self, request: VisionModelRequest) -> VisionModelResponse:
-        bind_run_metadata(provider_name=self.provider_name, model=self._model, stage_name="provider_ocr")
+        resolved_stage_name = request.stage_name or "provider_ocr"
+        enable_logprobs = self._prefer_logprobs and resolved_stage_name == "provider_ocr"
+        bind_run_metadata(provider_name=self.provider_name, model=self._model, stage_name=resolved_stage_name)
         if not self._api_key:
             raise RuntimeError("缺少 OPENAI_API_KEY，无法启用视觉模型")
         ocr_image_bytes, ocr_image_mime_type = build_preview_image(
@@ -69,40 +83,46 @@ class OpenAiCompatibleVisionModelClient:
             detail=image_detail,
         )
         if self._api_mode == "chat_completions":
-            payload = self._build_chat_completions_payload(request=request, image_input=image_input)
+            payload = self._build_chat_completions_payload(
+                request=request,
+                image_input=image_input,
+                enable_logprobs=enable_logprobs,
+            )
             endpoint = "/chat/completions"
             extractor = self._extract_chat_completion_text
+            logprob_extractor = self._extract_chat_completion_logprobs
         elif self._api_mode == "responses":
             payload = self._build_responses_payload(request=request, image_input=image_input)
             endpoint = "/responses"
             extractor = self._extract_output_text
+            logprob_extractor = lambda _: []
         else:
             raise RuntimeError(f"不支持的 OpenAI 接口模式: {self._api_mode}")
 
         try:
             async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
-                response = await client.post(
-                    f"{self._base_url}{endpoint}",
-                    headers={
-                        "Authorization": f"Bearer {self._api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
+                response, supports_logprobs = await self._post_with_optional_logprob_fallback(
+                    client=client,
+                    endpoint=endpoint,
+                    payload=payload,
+                    allow_logprob_fallback=enable_logprobs and self._api_mode == "chat_completions",
                 )
         except httpx.TimeoutException as error:
             raise TimeoutError(f"视觉模型请求超时，已等待 {self._timeout_seconds} 秒") from error
         response.raise_for_status()
         response_payload = response.json()
         output_text = extractor(response_payload)
+        token_logprobs = logprob_extractor(response_payload) if supports_logprobs else []
         prompt_tokens, completion_tokens = self._extract_usage_tokens(response_payload)
         bind_run_metadata(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             model=self._model,
             provider_name=self.provider_name,
+            supports_logprobs=supports_logprobs,
         )
         record_token_usage(
-            stage_name="provider_ocr",
+            stage_name=resolved_stage_name,
             provider_name=self.provider_name,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -118,6 +138,9 @@ class OpenAiCompatibleVisionModelClient:
             output_text=output_text,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            token_logprobs=token_logprobs,
+            supports_logprobs=supports_logprobs,
+            request_id=response.headers.get("x-request-id"),
         )
 
     def _resolve_timeout_seconds(self, configured_timeout: float | None) -> float:
@@ -176,6 +199,7 @@ class OpenAiCompatibleVisionModelClient:
         *,
         request: VisionModelRequest,
         image_input: dict[str, str],
+        enable_logprobs: bool,
     ) -> dict[str, object]:
         system_prompt, user_prompt = ensure_json_prompt_for_dashscope(
             base_url=self._base_url,
@@ -214,9 +238,13 @@ class OpenAiCompatibleVisionModelClient:
                     "strict": True,
                 },
             },
+            "temperature": 0,
         }
         if self._max_output_tokens is not None:
             payload["max_tokens"] = self._max_output_tokens
+        if enable_logprobs:
+            payload["logprobs"] = True
+            payload["top_logprobs"] = 5
         return payload
 
     def _build_image_input(
@@ -274,6 +302,50 @@ class OpenAiCompatibleVisionModelClient:
                 return content
         raise RuntimeError("OpenAI chat.completions 响应里没有 message.content")
 
+    def _extract_chat_completion_logprobs(self, payload: dict[str, object]) -> list[TokenLogprob]:
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return []
+        first_choice = choices[0]
+        if not isinstance(first_choice, dict):
+            return []
+        raw_logprobs = first_choice.get("logprobs")
+        if not isinstance(raw_logprobs, dict):
+            return []
+        content_items = raw_logprobs.get("content")
+        if not isinstance(content_items, list):
+            return []
+        parsed: list[TokenLogprob] = []
+        for item in content_items:
+            if not isinstance(item, dict):
+                continue
+            token = item.get("token")
+            if not isinstance(token, str):
+                continue
+            top_candidates: list[TokenLogprobCandidate] = []
+            raw_top = item.get("top_logprobs")
+            if isinstance(raw_top, list):
+                for candidate in raw_top:
+                    if not isinstance(candidate, dict):
+                        continue
+                    candidate_token = candidate.get("token")
+                    if not isinstance(candidate_token, str):
+                        continue
+                    top_candidates.append(
+                        TokenLogprobCandidate(
+                            token=candidate_token,
+                            logprob=self._coerce_optional_float(candidate.get("logprob")),
+                        )
+                    )
+            parsed.append(
+                TokenLogprob(
+                    token=token,
+                    logprob=self._coerce_optional_float(item.get("logprob")),
+                    top_candidates=top_candidates,
+                )
+            )
+        return parsed
+
     def _extract_usage_tokens(self, payload: dict[str, object]) -> tuple[int | None, int | None]:
         usage = payload.get("usage")
         if not isinstance(usage, dict):
@@ -284,6 +356,62 @@ class OpenAiCompatibleVisionModelClient:
             int(prompt_tokens) if isinstance(prompt_tokens, int) else None,
             int(completion_tokens) if isinstance(completion_tokens, int) else None,
         )
+
+    async def _post_with_optional_logprob_fallback(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        endpoint: str,
+        payload: dict[str, object],
+        allow_logprob_fallback: bool,
+    ) -> tuple[httpx.Response, bool]:
+        response = await self._post_json(client=client, endpoint=endpoint, payload=payload)
+        if not allow_logprob_fallback:
+            return response, False
+        try:
+            response.raise_for_status()
+            return response, True
+        except httpx.HTTPStatusError:
+            if not self._is_logprob_unsupported_response(response):
+                raise
+        retry_payload = dict(payload)
+        retry_payload.pop("logprobs", None)
+        retry_payload.pop("top_logprobs", None)
+        retry_response = await self._post_json(client=client, endpoint=endpoint, payload=retry_payload)
+        return retry_response, False
+
+    async def _post_json(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        endpoint: str,
+        payload: dict[str, object],
+    ) -> httpx.Response:
+        return await client.post(
+            f"{self._base_url}{endpoint}",
+            headers={
+                "Authorization": f"Bearer {self._api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+
+    def _is_logprob_unsupported_response(self, response: httpx.Response) -> bool:
+        if response.status_code not in {400, 404, 422, 501}:
+            return False
+        raw_text = response.text.lower()
+        if "logprob" in raw_text and any(keyword in raw_text for keyword in ("not support", "unsupported", "invalid")):
+            return True
+        try:
+            payload = response.json()
+        except ValueError:
+            return False
+        return "logprob" in json.dumps(payload, ensure_ascii=False).lower()
+
+    def _coerce_optional_float(self, value: object) -> float | None:
+        if isinstance(value, (int, float)):
+            return float(value)
+        return None
 
     def _log_provider_output(
         self,
@@ -304,3 +432,23 @@ class OpenAiCompatibleVisionModelClient:
             request_id or "",
             output_text,
         )
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def api_key(self) -> str:
+        return self._api_key
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    @property
+    def api_mode(self) -> str:
+        return self._api_mode
+
+    @property
+    def timeout_seconds(self) -> float:
+        return self._timeout_seconds

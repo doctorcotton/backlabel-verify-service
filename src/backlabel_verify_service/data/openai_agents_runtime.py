@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from backlabel_verify_service.application.field_ambiguity_audit_service import FieldAmbiguityAuditService
 from backlabel_verify_service.application.field_decision_service import FieldDecisionService
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
@@ -20,10 +21,17 @@ from backlabel_verify_service.application.models import (
     VisionModelRequest,
 )
 from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
+from backlabel_verify_service.data.glyph_pixel_refiner import build_glyph_pixel_refiner_for_client
+from backlabel_verify_service.data.glyph_window_localizer import ProjectionGlyphWindowLocalizer
 from backlabel_verify_service.data.agent_env_config import (
+    agent_audit_confusion_sets,
+    agent_enable_pixel_audit,
+    agent_logprob_margin_threshold,
     agent_max_locate_attempts,
     agent_max_locate_candidates,
     agent_max_ocr_candidates,
+    agent_pixel_refine_max_calls_per_field,
+    agent_pixel_refine_padding_px,
 )
 from backlabel_verify_service.data.openai_json_compat import (
     ensure_json_prompt_for_dashscope,
@@ -41,6 +49,7 @@ from backlabel_verify_service.observability.token_usage_collector import (
     reset_token_usage_collector,
 )
 from backlabel_verify_service.application.ports import (
+    GlyphPixelRefiner,
     LosslessRegionCropper,
     PromptRegistry,
     RegionDetector,
@@ -184,6 +193,21 @@ class AgentRuntimeFactory:
             providers=providers,
             provider_fanout_service=provider_fanout_service,
             field_decision_service=field_decision_service,
+            field_ambiguity_audit_service=FieldAmbiguityAuditService(
+                glyph_window_localizer=ProjectionGlyphWindowLocalizer(),
+                margin_threshold=agent_logprob_margin_threshold(),
+                confusion_sets=agent_audit_confusion_sets(),
+                padding_px=agent_pixel_refine_padding_px(),
+                max_calls_per_field=agent_pixel_refine_max_calls_per_field(),
+                enabled=agent_enable_pixel_audit(),
+            ),
+            glyph_pixel_refiners={
+                provider.provider_name: build_glyph_pixel_refiner_for_client(
+                    client=provider,
+                    system_prompt=self._prompt_registry.render("pixel_glyph_refine"),
+                )
+                for provider in providers
+            },
         )
 
     def _resolve_model_config(self, prefix: str, fallback_prefix: str | None = None) -> _AgentModelConfig:
@@ -384,6 +408,8 @@ class OpenAiAgentsFieldWorkflowRuntime:
         providers: list[VisionModelClient],
         provider_fanout_service: ProviderFanoutService,
         field_decision_service: FieldDecisionService,
+        field_ambiguity_audit_service: FieldAmbiguityAuditService,
+        glyph_pixel_refiners: dict[str, GlyphPixelRefiner | None],
     ) -> None:
         self._prompt_registry = prompt_registry
         self._model_config = model_config
@@ -392,6 +418,8 @@ class OpenAiAgentsFieldWorkflowRuntime:
         self._providers = list(providers)
         self._provider_fanout_service = provider_fanout_service
         self._field_decision_service = field_decision_service
+        self._field_ambiguity_audit_service = field_ambiguity_audit_service
+        self._glyph_pixel_refiners = dict(glyph_pixel_refiners)
 
     @traceable_stage("field_run", run_type="chain")
     async def run_field(
@@ -512,6 +540,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
                         candidate=candidate_by_id[candidate_id],
                         image_bytes=image_bytes,
                         image_mime_type=image_mime_type,
+                        trace_id=trace_id,
                         stage_metric_payloads=stage_metric_payloads,
                     )
                     matrix_by_candidate_id[candidate_id] = matrix
@@ -649,6 +678,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
         candidate: RegionCandidate,
         image_bytes: bytes,
         image_mime_type: str,
+        trace_id: str,
         stage_metric_payloads: list[dict[str, object]],
     ) -> CandidateOcrMatrix:
         crop_started_at = perf_counter()
@@ -760,12 +790,34 @@ class OpenAiAgentsFieldWorkflowRuntime:
                     confidence=float(payload["confidence"]),
                     rationale=payload["rationale"],
                     normalized_text=normalize_text(payload["text"]),
+                    raw_text=payload["text"],
                 )
             )
+        audited_results: list[ProviderRegionOcrResult] = []
+        for result, response in zip(provider_results, responses, strict=False):
+            if response.error_message is not None:
+                audited_results.append(result)
+                continue
+            audited_result, audit_metric_payloads = await self._field_ambiguity_audit_service.audit_provider_result(
+                field_plan=field_plan,
+                provider_name=result.provider_name,
+                text=result.text,
+                confidence=result.confidence,
+                rationale=result.rationale,
+                normalized_text=result.normalized_text,
+                token_logprobs=getattr(response, "token_logprobs", []),
+                supports_logprobs=bool(getattr(response, "supports_logprobs", False)),
+                image_bytes=crop.image_bytes,
+                image_mime_type=crop.image_mime_type,
+                trace_id=trace_id,
+                refiner=self._glyph_pixel_refiners.get(result.provider_name),
+            )
+            audited_results.append(audited_result)
+            stage_metric_payloads.extend(audit_metric_payloads)
         return CandidateOcrMatrix(
             candidate=candidate,
             crop=crop,
-            provider_results=provider_results,
+            provider_results=audited_results,
         )
 
     def _parse_provider_output(self, payload_text: str) -> dict[str, Any]:

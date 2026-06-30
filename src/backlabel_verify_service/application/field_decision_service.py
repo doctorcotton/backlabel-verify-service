@@ -44,6 +44,8 @@ class FieldDecisionService:
                 selected_candidate_id=None,
                 selected_provider_name=None,
                 bounding_box=None,
+                raw_recognized_text="",
+                audit_applied=False,
             )
 
         top_candidate = ranked_candidates[0]
@@ -71,6 +73,8 @@ class FieldDecisionService:
                     ),
                     disagreeing_providers=[],
                     provider_results=top_candidate.matrix.provider_results,
+                    raw_recognized_text=top_candidate.best_provider_result.raw_text or final_text,
+                    audit_applied=self._has_audit_activity(top_candidate.best_provider_result),
                 )
             final_text = referee_decision.final_text.strip()
             selected_matrix = self._select_matrix_by_candidate_id(candidate_matrices, referee_decision.selected_candidate_id)
@@ -78,6 +82,14 @@ class FieldDecisionService:
                 selected_matrix.candidate.bounding_box if selected_matrix is not None else None
             )
             provider_results = selected_matrix.provider_results if selected_matrix is not None else []
+            selected_provider_result = next(
+                (
+                    result
+                    for result in provider_results
+                    if result.provider_name == referee_decision.selected_provider_name
+                ),
+                provider_results[0] if provider_results else None,
+            )
             return FieldDecisionOutcome(
                 field_key=field_plan.field_key,
                 recognized_text=final_text,
@@ -88,6 +100,14 @@ class FieldDecisionService:
                 bounding_box=selected_bbox,
                 disagreeing_providers=referee_decision.disagreeing_providers,
                 provider_results=provider_results,
+                raw_recognized_text=(
+                    selected_provider_result.raw_text if selected_provider_result is not None else final_text
+                ),
+                audit_applied=(
+                    self._has_audit_activity(selected_provider_result)
+                    if selected_provider_result is not None
+                    else False
+                ),
             )
 
         final_text = top_candidate.agreed_text.strip()
@@ -98,12 +118,15 @@ class FieldDecisionService:
             decision_reason=self._build_consensus_reason(
                 provider_count=top_candidate.provider_count,
                 confidence=top_candidate.best_provider_result.confidence,
+                provider_result=top_candidate.best_provider_result,
             ),
             selected_candidate_id=top_candidate.matrix.candidate.candidate_id,
             selected_provider_name=top_candidate.best_provider_result.provider_name,
             bounding_box=top_candidate.matrix.crop.bounding_box if top_candidate.matrix.crop is not None else top_candidate.matrix.candidate.bounding_box,
             disagreeing_providers=[],
             provider_results=top_candidate.matrix.provider_results,
+            raw_recognized_text=top_candidate.best_provider_result.raw_text or final_text,
+            audit_applied=self._has_audit_activity(top_candidate.best_provider_result),
         )
 
     def _rank_candidates(self, candidate_matrices: list[CandidateOcrMatrix]) -> list[_RankedCandidate]:
@@ -153,8 +176,19 @@ class FieldDecisionService:
         *,
         provider_count: int,
         confidence: float,
+        provider_result: ProviderRegionOcrResult,
     ) -> str:
+        event_actions = {str(event.get("action")) for event in provider_result.pixel_refine_events}
+        if "corrected" in event_actions:
+            return f"pixel_audit_corrected:{provider_count}:{confidence:.2f}"
+        if provider_result.unresolved_ambiguities:
+            return f"pixel_audit_unresolved_fallback:{provider_count}:{confidence:.2f}"
         return f"provider_consensus_selected:{provider_count}:{confidence:.2f}"
+
+    def _has_audit_activity(self, provider_result: ProviderRegionOcrResult | None) -> bool:
+        if provider_result is None:
+            return False
+        return bool(provider_result.audit_flags or provider_result.pixel_refine_events)
 
     def _select_matrix_by_candidate_id(
         self,

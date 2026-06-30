@@ -236,6 +236,81 @@ async def test_field_decision_skips_referee_when_providers_agree_on_raw_text(fie
     assert outcome.decision_reason == "provider_consensus_selected:2:0.95"
 
 
+async def test_field_decision_marks_pixel_audit_corrected_when_audited_text_wins(field_plan: AgentFieldPlan) -> None:
+    service = FieldDecisionService()
+
+    outcome = await service.decide(
+        field_plan=field_plan,
+        candidate_matrices=[
+            _matrix(
+                provider_results=[
+                    ProviderRegionOcrResult(
+                        provider_name="vllm_a",
+                        text="COOL",
+                        confidence=0.95,
+                        rationale="ocr",
+                        normalized_text="cool",
+                        raw_text="C00L",
+                        audit_flags=[{"charIndex": 1, "group": "0O"}],
+                        pixel_refine_events=[{"action": "corrected"}],
+                    ),
+                    ProviderRegionOcrResult(
+                        provider_name="vllm_b",
+                        text="COOL",
+                        confidence=0.93,
+                        rationale="ocr",
+                        normalized_text="cool",
+                        raw_text="COOL",
+                    ),
+                ]
+            )
+        ],
+        trace_id="trace-test",
+    )
+
+    assert outcome.recognized_text == "COOL"
+    assert outcome.raw_recognized_text == "C00L"
+    assert outcome.audit_applied is True
+    assert outcome.decision_reason == "pixel_audit_corrected:2:0.95"
+
+
+async def test_field_decision_marks_pixel_audit_unresolved_when_audit_did_not_resolve(field_plan: AgentFieldPlan) -> None:
+    service = FieldDecisionService()
+
+    outcome = await service.decide(
+        field_plan=field_plan,
+        candidate_matrices=[
+            _matrix(
+                provider_results=[
+                    ProviderRegionOcrResult(
+                        provider_name="vllm_a",
+                        text="C00L",
+                        confidence=0.95,
+                        rationale="ocr",
+                        normalized_text="c00l",
+                        raw_text="C00L",
+                        audit_flags=[{"charIndex": 1, "group": "0O"}],
+                        pixel_refine_events=[{"action": "unresolved"}],
+                        unresolved_ambiguities=["0O@1"],
+                    ),
+                    ProviderRegionOcrResult(
+                        provider_name="vllm_b",
+                        text="C00L",
+                        confidence=0.93,
+                        rationale="ocr",
+                        normalized_text="c00l",
+                        raw_text="C00L",
+                    ),
+                ]
+            )
+        ],
+        trace_id="trace-test",
+    )
+
+    assert outcome.recognized_text == "C00L"
+    assert outcome.decision_reason == "pixel_audit_unresolved_fallback:2:0.95"
+
+
 async def test_field_decision_falls_back_when_referee_raises(field_plan: AgentFieldPlan) -> None:
     referee = _FailingRefereeGateway()
     service = FieldDecisionService(referee_gateway=referee)

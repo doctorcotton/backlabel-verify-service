@@ -8,11 +8,13 @@ from backlabel_verify_service.application.models import (
     LosslessCropResult,
     RegionCandidate,
 )
+from backlabel_verify_service.application.field_ambiguity_audit_service import FieldAmbiguityAuditService
 from backlabel_verify_service.data.openai_agents_runtime import (
     OpenAiAgentsFieldWorkflowRuntime,
     _AgentModelConfig,
     _ManagerAgentOutput,
 )
+from backlabel_verify_service.data.glyph_window_localizer import ProjectionGlyphWindowLocalizer
 from backlabel_verify_service.domain.models import BoundingBox
 
 
@@ -153,6 +155,11 @@ async def test_field_runtime_keeps_local_fallbacks_working_when_function_tool_is
         providers=[],
         provider_fanout_service=StubProviderFanoutService(),
         field_decision_service=StubFieldDecisionService(),
+        field_ambiguity_audit_service=FieldAmbiguityAuditService(
+            glyph_window_localizer=ProjectionGlyphWindowLocalizer(),
+            enabled=False,
+        ),
+        glyph_pixel_refiners={},
     )
     tool_names: list[str] = []
 

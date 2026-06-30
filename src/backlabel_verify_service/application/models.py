@@ -207,6 +207,20 @@ class VisionModelRequest:
     json_schema_name: str
     json_schema: dict[str, object]
     field_key: str | None = None
+    stage_name: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class TokenLogprobCandidate:
+    token: str
+    logprob: float | None
+
+
+@dataclass(slots=True, frozen=True)
+class TokenLogprob:
+    token: str
+    logprob: float | None
+    top_candidates: list[TokenLogprobCandidate] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -214,6 +228,9 @@ class VisionModelResponse:
     output_text: str
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    token_logprobs: list[TokenLogprob] = field(default_factory=list)
+    supports_logprobs: bool = False
+    request_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -258,6 +275,27 @@ class RegionTranscriptionResult:
 
 
 @dataclass(slots=True, frozen=True)
+class GlyphWindow:
+    char_index: int
+    character: str
+    image_bytes: bytes
+    image_mime_type: str
+    left_px: int
+    top_px: int
+    width_px: int
+    height_px: int
+    segmentation_mode: str
+
+
+@dataclass(slots=True, frozen=True)
+class GlyphRefineResult:
+    resolved_char: str | None
+    confidence: float
+    rationale: str
+    candidate_chars: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
 class ProviderRegionOcrResult:
     provider_name: str
     text: str
@@ -265,6 +303,10 @@ class ProviderRegionOcrResult:
     rationale: str
     normalized_text: str
     error_message: str | None = None
+    raw_text: str | None = None
+    audit_flags: list[dict[str, object]] = field(default_factory=list)
+    pixel_refine_events: list[dict[str, object]] = field(default_factory=list)
+    unresolved_ambiguities: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True, frozen=True)
@@ -296,6 +338,8 @@ class FieldDecisionOutcome:
     bounding_box: BoundingBox | None
     disagreeing_providers: list[str] = field(default_factory=list)
     provider_results: list[ProviderRegionOcrResult] = field(default_factory=list)
+    raw_recognized_text: str | None = None
+    audit_applied: bool = False
 
 
 @dataclass(slots=True, frozen=True)

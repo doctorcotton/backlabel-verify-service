@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 
 import httpx
@@ -342,6 +343,35 @@ def test_openai_compatible_vision_model_client_extracts_chat_completion_text() -
     assert output_text == '{"text":"配料：水、白砂糖","confidence":0.98}'
 
 
+def test_openai_compatible_vision_model_client_extracts_chat_completion_logprobs() -> None:
+    client = OpenAiCompatibleVisionModelClient(api_key="test-key")
+
+    token_logprobs = client._extract_chat_completion_logprobs(
+        {
+            "choices": [
+                {
+                    "logprobs": {
+                        "content": [
+                            {
+                                "token": "0",
+                                "logprob": -0.69,
+                                "top_logprobs": [
+                                    {"token": "0", "logprob": -0.69},
+                                    {"token": "O", "logprob": -0.71},
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+
+    assert len(token_logprobs) == 1
+    assert token_logprobs[0].token == "0"
+    assert [candidate.token for candidate in token_logprobs[0].top_candidates] == ["0", "O"]
+
+
 def test_openai_compatible_vision_model_client_builds_data_url_image_input() -> None:
     client = OpenAiCompatibleVisionModelClient(api_key="test-key")
 
@@ -494,6 +524,174 @@ async def test_openai_compatible_vision_model_client_logs_vllm_output(caplog, mo
     assert response.output_text == '{"text":"净含量：600mL","confidence":0.97}'
     assert "vllm_output provider=vllm_a model=mock-vllm-model" in caplog.text
     assert 'output_text={"text":"净含量：600mL","confidence":0.97}' in caplog.text
+
+
+async def test_openai_compatible_vision_model_client_retries_without_logprobs_when_provider_rejects_it(monkeypatch) -> None:
+    class StubResponse:
+        def __init__(self, *, status_code: int, payload: dict[str, object]) -> None:
+            self.status_code = status_code
+            self.headers = {"x-request-id": "req-1"}
+            self._payload = payload
+            self.text = json.dumps(payload, ensure_ascii=False)
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("bad request", request=httpx.Request("POST", "https://example.test"), response=self)
+
+        def json(self) -> dict[str, object]:
+            return self._payload
+
+    class StubAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            self.timeout = timeout
+            self.calls: list[dict[str, object]] = []
+
+        async def __aenter__(self) -> "StubAsyncClient":
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]) -> StubResponse:
+            del url, headers
+            self.calls.append(json)
+            if len(self.calls) == 1:
+                return StubResponse(
+                    status_code=400,
+                    payload={"error": {"message": "logprobs unsupported for multimodal request"}},
+                )
+            return StubResponse(
+                status_code=200,
+                payload={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"text":"C00L","confidence":0.97,"rationale":"ok"}',
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 11, "completion_tokens": 3},
+                },
+            )
+
+    stub_client = StubAsyncClient(timeout=30.0)
+    monkeypatch.setattr(
+        "backlabel_verify_service.data.openai_compatible_vision_client.httpx.AsyncClient",
+        lambda *, timeout: stub_client,
+    )
+    client = OpenAiCompatibleVisionModelClient(
+        provider_name="vllm_a",
+        api_key="test-key",
+        api_mode="chat_completions",
+        model="mock-vllm-model",
+    )
+
+    response = await client.generate_json(
+        VisionModelRequest(
+            system_prompt="system",
+            user_prompt="user",
+            image_bytes=_build_png_bytes(),
+            image_mime_type="image/png",
+            json_schema_name="field_correction",
+            json_schema={
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "rationale": {"type": "string"},
+                },
+                "required": ["text", "confidence", "rationale"],
+                "additionalProperties": False,
+            },
+        )
+    )
+
+    assert response.output_text == '{"text":"C00L","confidence":0.97,"rationale":"ok"}'
+    assert response.supports_logprobs is False
+    assert len(stub_client.calls) == 2
+    assert stub_client.calls[0]["logprobs"] is True
+    assert "logprobs" not in stub_client.calls[1]
+
+
+async def test_openai_compatible_vision_model_client_skips_logprobs_for_pixel_refine_stage(monkeypatch) -> None:
+    class StubResponse:
+        def __init__(self, payload: dict[str, object]) -> None:
+            self.status_code = 200
+            self.headers = {"x-request-id": "req-pixel"}
+            self._payload = payload
+            self.text = json.dumps(payload, ensure_ascii=False)
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return self._payload
+
+    class StubAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            self.timeout = timeout
+            self.calls: list[dict[str, object]] = []
+
+        async def __aenter__(self) -> "StubAsyncClient":
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]) -> StubResponse:
+            del url, headers
+            self.calls.append(json)
+            return StubResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"resolvedChar":"O","confidence":0.98,"rationale":"pixel"}',
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 2},
+                }
+            )
+
+    stub_client = StubAsyncClient(timeout=30.0)
+    monkeypatch.setattr(
+        "backlabel_verify_service.data.openai_compatible_vision_client.httpx.AsyncClient",
+        lambda *, timeout: stub_client,
+    )
+    client = OpenAiCompatibleVisionModelClient(
+        provider_name="vllm_a",
+        api_key="test-key",
+        api_mode="chat_completions",
+        model="mock-vllm-model",
+    )
+
+    response = await client.generate_json(
+        VisionModelRequest(
+            system_prompt="system",
+            user_prompt="user",
+            image_bytes=_build_png_bytes(),
+            image_mime_type="image/png",
+            json_schema_name="field_pixel_refine_decision",
+            json_schema={
+                "type": "object",
+                "properties": {
+                    "resolvedChar": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "rationale": {"type": "string"},
+                },
+                "required": ["resolvedChar", "confidence", "rationale"],
+                "additionalProperties": False,
+            },
+            stage_name="field_pixel_refine_decision",
+        )
+    )
+
+    assert response.output_text == '{"resolvedChar":"O","confidence":0.98,"rationale":"pixel"}'
+    assert response.supports_logprobs is False
+    assert len(stub_client.calls) == 1
+    assert "logprobs" not in stub_client.calls[0]
+    assert "top_logprobs" not in stub_client.calls[0]
 
 
 def _build_context(image_bytes: bytes | None = None) -> PipelineContext:

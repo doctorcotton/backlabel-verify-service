@@ -121,7 +121,7 @@ class AgentOrchestratorUseCase:
 
         prompt_manifest_started_at = perf_counter()
         prompt_manifest = self._prompt_registry.build_manifest(
-            ["agent_manager", "field_locator", "field_referee", "provider_region_ocr"]
+            ["agent_manager", "field_locator", "field_referee", "provider_region_ocr", "pixel_glyph_refine"]
         )
         stage_artifacts.append(
             StageArtifact(
@@ -320,11 +320,17 @@ class AgentOrchestratorUseCase:
                             "providerResults": [
                                 {
                                     "providerName": result.provider_name,
+                                    "rawText": result.raw_text,
+                                    "auditedText": result.text,
                                     "text": result.text,
                                     "confidence": result.confidence,
                                     "rationale": result.rationale,
                                     "normalizedText": result.normalized_text,
                                     "errorMessage": result.error_message,
+                                    "auditTriggered": bool(result.audit_flags),
+                                    "auditFlags": result.audit_flags,
+                                    "auditEvents": result.pixel_refine_events,
+                                    "unresolvedAmbiguities": result.unresolved_ambiguities,
                                 }
                                 for result in matrix.provider_results
                             ],
@@ -336,6 +342,18 @@ class AgentOrchestratorUseCase:
                         "fieldKey": execution.field_plan.field_key,
                         "candidateId": matrix.candidate.candidate_id,
                         "providerCount": len(matrix.provider_results),
+                        "providerAudit": [
+                            {
+                                "providerName": result.provider_name,
+                                "rawText": result.raw_text,
+                                "auditedText": result.text,
+                                "auditTriggered": bool(result.audit_flags),
+                                "auditFlags": result.audit_flags,
+                                "auditEvents": result.pixel_refine_events,
+                                "unresolvedAmbiguities": result.unresolved_ambiguities,
+                            }
+                            for result in matrix.provider_results
+                        ],
                     },
                 )
             )
@@ -347,7 +365,9 @@ class AgentOrchestratorUseCase:
                 content=json.dumps(
                     {
                         "fieldKey": execution.decision.field_key,
+                        "rawRecognizedText": execution.decision.raw_recognized_text,
                         "recognizedText": execution.decision.recognized_text,
+                        "auditApplied": execution.decision.audit_applied,
                         "decisionReason": execution.decision.decision_reason,
                         "selectedCandidateId": execution.decision.selected_candidate_id,
                         "selectedProviderName": execution.decision.selected_provider_name,
@@ -360,6 +380,8 @@ class AgentOrchestratorUseCase:
                 summary={
                     "fieldKey": execution.decision.field_key,
                     "selectedProviderName": execution.decision.selected_provider_name,
+                    "auditApplied": execution.decision.audit_applied,
+                    "rawRecognizedText": execution.decision.raw_recognized_text,
                 },
             )
         )
@@ -444,7 +466,7 @@ class AgentOrchestratorUseCase:
                 pipeline_profile=PipelineProfile.AGENT_VLM_ONLY,
                 evidence_bbox=execution.decision.bounding_box,
                 source_stage="field_referee_decision",
-                ocr_raw_text=execution.decision.recognized_text,
+                ocr_raw_text=execution.decision.raw_recognized_text or execution.decision.recognized_text,
             )
             for execution in field_executions
         ]
