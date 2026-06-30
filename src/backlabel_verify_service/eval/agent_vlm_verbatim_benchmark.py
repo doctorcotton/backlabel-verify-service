@@ -54,6 +54,33 @@ def _compute_tag_pass_rate(results: list[dict[str, object]], tag: str) -> float:
     return len(passed) / len(tagged_results)
 
 
+def _extract_audit_summaries(artifacts) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for artifact in artifacts:
+        if artifact.stage_name != "field_provider_matrix":
+            continue
+        provider_audit = artifact.summary.get("providerAudit") if isinstance(artifact.summary, dict) else None
+        if not isinstance(provider_audit, list):
+            continue
+        for item in provider_audit:
+            if isinstance(item, dict):
+                rows.append(item)
+    return rows
+
+
+def _extract_pixel_refine_summary(stage_breakdown: list[dict[str, object]]) -> tuple[float, dict[str, int]]:
+    total_wall_ms = 0.0
+    token_usage = {"promptTokens": 0, "completionTokens": 0, "totalTokens": 0}
+    for row in stage_breakdown:
+        if row.get("stageName") not in {"field_pixel_refine_crop", "field_pixel_refine_decision"}:
+            continue
+        total_wall_ms += float(row.get("durationMs") or 0.0)
+        token_usage["promptTokens"] += int(row.get("promptTokens") or 0)
+        token_usage["completionTokens"] += int(row.get("completionTokens") or 0)
+    token_usage["totalTokens"] = token_usage["promptTokens"] + token_usage["completionTokens"]
+    return round(total_wall_ms, 3), token_usage
+
+
 def _group_stage_metrics(metrics: list[dict[str, object]]) -> list[dict[str, object]]:
     grouped: dict[tuple[object, ...], dict[str, object]] = {}
     for metric in metrics:
@@ -226,15 +253,34 @@ async def _run_benchmark_sample(
             "tokenUsage": token_usage,
         }
 
-    referee_invoked = any(
-        artifact.stage_name == "field_referee_decision" for artifact in finished_task.artifacts
-    )
+    referee_invoked = str(finished_task.verification.items[0].decision_reason).startswith("referee:")
     item = finished_task.verification.items[0]
     prompt_manifest_summary = next(
         artifact.summary
         for artifact in finished_task.artifacts
         if artifact.stage_name == "agent_prompt_manifest"
     )
+    audit_summaries = _extract_audit_summaries(finished_task.artifacts)
+    audit_events = [
+        event
+        for summary in audit_summaries
+        for event in summary.get("auditEvents", [])
+        if isinstance(event, dict)
+    ]
+    audit_flags = [
+        flag
+        for summary in audit_summaries
+        for flag in summary.get("auditFlags", [])
+        if isinstance(flag, dict)
+    ]
+    unresolved_ambiguities = [
+        str(value)
+        for summary in audit_summaries
+        for value in summary.get("unresolvedAmbiguities", [])
+    ]
+    ambiguity_triggered = any(bool(summary.get("auditTriggered")) for summary in audit_summaries)
+    ambiguity_resolved = ambiguity_triggered and not unresolved_ambiguities
+    pixel_refine_wall_ms, pixel_refine_token_usage = _extract_pixel_refine_summary(stage_breakdown)
     expected_diffs = build_character_diffs(sample.expected_text, sample.golden_visible_text)
     recognized_ok = item.recognized_text == sample.golden_visible_text
     status_ok = item.status == sample.expected_status
@@ -270,6 +316,13 @@ async def _run_benchmark_sample(
             "elapsedMs": round(elapsed_ms, 3),
             "stageBreakdownMs": stage_breakdown,
             "tokenUsage": token_usage,
+            "ambiguityTriggered": ambiguity_triggered,
+            "ambiguityResolved": ambiguity_resolved,
+            "auditFlags": audit_flags,
+            "auditEvents": audit_events,
+            "unresolvedAmbiguities": unresolved_ambiguities,
+            "pixelRefineWallMs": pixel_refine_wall_ms,
+            "pixelRefineTokenUsage": pixel_refine_token_usage,
         }
 
     result = {
@@ -289,6 +342,13 @@ async def _run_benchmark_sample(
         "refereeInvoked": referee_invoked,
         "stageBreakdownMs": stage_breakdown,
         "tokenUsage": token_usage,
+        "ambiguityTriggered": ambiguity_triggered,
+        "ambiguityResolved": ambiguity_resolved,
+        "auditFlags": audit_flags,
+        "auditEvents": audit_events,
+        "unresolvedAmbiguities": unresolved_ambiguities,
+        "pixelRefineWallMs": pixel_refine_wall_ms,
+        "pixelRefineTokenUsage": pixel_refine_token_usage,
     }
     return result, failure
 
@@ -363,6 +423,7 @@ async def run_prompt_benchmark(
     referee_invoked_count = sum(1 for item in results if item.get("refereeInvoked"))
     langsmith_project = os.getenv("LANGSMITH_PROJECT")
     tokens_by_stage = _summarize_tokens_by_stage(all_stage_metrics)
+    confusion_tags = sorted({tag for sample in samples for tag in sample.tags if tag.startswith("confusion_")})
     sample_count_for_tokens = len(results) + sum(
         1 for failure in failures if failure.get("tokenUsage")
     )
@@ -387,6 +448,21 @@ async def run_prompt_benchmark(
         if sample_count_for_tokens
         else 0.0,
         "cacheHitRate": api_cache_stats.snapshot(),
+        "ambiguityTriggerRate": sum(1 for item in results if item.get("ambiguityTriggered")) / total if total else 0.0,
+        "ambiguityResolvedRate": (
+            sum(1 for item in results if item.get("ambiguityResolved"))
+            / max(1, sum(1 for item in results if item.get("ambiguityTriggered")))
+        )
+        if total
+        else 0.0,
+        "pixelRefineWallMs": round(sum(float(item.get("pixelRefineWallMs") or 0.0) for item in results), 3),
+        "pixelRefineTokenUsage": {
+            "promptTokens": sum(int(item.get("pixelRefineTokenUsage", {}).get("promptTokens") or 0) for item in results),
+            "completionTokens": sum(
+                int(item.get("pixelRefineTokenUsage", {}).get("completionTokens") or 0) for item in results
+            ),
+            "totalTokens": sum(int(item.get("pixelRefineTokenUsage", {}).get("totalTokens") or 0) for item in results),
+        },
         "verbatim_recognition_accuracy": sum(1 for item in results if item["recognizedOk"]) / total if total else 0.0,
         "verification_decision_accuracy": sum(1 for item in results if item["statusOk"]) / total if total else 0.0,
         "diff_span_accuracy": sum(1 for item in results if item["diffsOk"]) / total if total else 0.0,
@@ -398,6 +474,10 @@ async def run_prompt_benchmark(
         "per_tag_pass_rate": {
             tag: _compute_tag_pass_rate(results, tag)
             for tag in sorted({tag for sample in samples for tag in sample.tags})
+        },
+        "perConfusionPairAccuracy": {
+            tag: _compute_tag_pass_rate(results, tag)
+            for tag in confusion_tags
         },
         "promptManifestDigests": sorted({item["promptManifestDigest"] for item in results}),
         "providers": sorted({provider for item in results for provider in item["providerNames"]}),

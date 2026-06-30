@@ -96,11 +96,24 @@ export LANGSMITH_PROJECT=backlabel-verify-eval
 | `AGENT_OCR_CROP_MAX_SIDE` | **2048** | — | OCR 输入可控 |
 | `AGENT_OCR_IMAGE_DETAIL` | **auto**（长文本 original，其余 low） | — | OCR 视觉 token ↓ |
 | `AGENT_OCR_MAX_OUTPUT_TOKENS` | **1024** | — | completion 上限 |
+| `AGENT_ENABLE_PIXEL_AUDIT` | **1** | 歧义字段略增 | 启用 `logprobs + 局部像素裁决` |
+| `AGENT_LOGPROB_MARGIN_THRESHOLD` | **0.2** | — | top1/top2 过近时触发 |
+| `AGENT_AUDIT_CONFUSION_SETS` | `0O,o0,1Il,5S,2Z,8B` | — | 首版仅覆盖易混淆字符集 |
+| `AGENT_PIXEL_REFINE_PADDING_PX` | **16** | 局部裁图略增 | 放大字符轮廓差异 |
+| `AGENT_PIXEL_REFINE_MAX_CALLS_PER_FIELD` | **6** | 限制最坏延迟 | 防止长文本炸调用数 |
 | `AGENT_REGION_DETECT_CACHE_DIR` | `eval/.cache/region-detect` | 二次跑定位 ~0 | 定位 API 省略 |
 | `AGENT_OCR_CACHE_DIR` | `eval/.cache/ocr` | 迭代 prompt 时 OCR ~0 | OCR API 省略 |
 | `AGENT_DISABLE_THINKING` | **1** | latency ↓ | thinking token ↓ |
 
 报告 JSON 含 `summary.totalWallMs`、`aggregateStageMs`、`aggregateTokenUsage`、`tokensByStage`、`tokensPerSampleAvg`、`cacheHitRate`，及每条 `results[]` 的 `stageBreakdownMs` / `tokenUsage`。
+
+像素裁决开启后，报告还会补充：
+
+- `ambiguityTriggerRate`
+- `ambiguityResolvedRate`
+- `perConfusionPairAccuracy`
+- `pixelRefineWallMs`
+- `pixelRefineTokenUsage`
 
 ```bash
 ./scripts/run_qwen_agent_vlm_prompt_eval.sh --concurrency 3 \
@@ -156,6 +169,7 @@ export LANGSMITH_PROJECT=backlabel-verify-eval
 3. 改 PNG 分辨率后，需同步更新各字段 `goldenBoundingBox`。
 4. `tags` 用于分桶统计；新增场景先定 tag 再入库。
 5. 一条背标图可拆多个 `fieldKey`，每个字段对应图上的一块可见文字区域。
+6. 若样本专门验证字符混淆，请补标签：`confusion_0O`、`confusion_1Il`、`confusion_5S`、`confusion_2Z`、`confusion_8B`。
 
 ## manifest 字段说明（编译产物）
 
