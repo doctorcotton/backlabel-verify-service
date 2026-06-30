@@ -28,9 +28,12 @@ async def test_verify_endpoint_returns_gone_and_points_to_formal_verifications()
 
 
 async def test_pipelines_endpoint_only_returns_agent_block_vlm(monkeypatch) -> None:
-    monkeypatch.delenv("AGENT_OCR_PROVIDER_SPECS", raising=False)
-    monkeypatch.delenv("KIMI_API_KEY", raising=False)
-    monkeypatch.delenv("QWEN_API_KEY", raising=False)
+    monkeypatch.setenv(
+        "AGENT_OCR_PROVIDER_SPECS",
+        '[{"name":"vllm_a","baseUrl":"http://127.0.0.1:8787/v1","apiKey":"local-key","model":"mock-a","apiMode":"chat_completions"},{"name":"vllm_b","baseUrl":"http://127.0.0.1:8788/v1","apiKey":"local-key","model":"mock-b","apiMode":"chat_completions"}]',
+    )
+    monkeypatch.setenv("KIMI_API_KEY", "")
+    monkeypatch.setenv("QWEN_API_KEY", "")
     transport = ASGITransport(app=create_app(service=build_test_service()))
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         pipelines_response = await client.get("/api/v1/pipelines")
