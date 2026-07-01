@@ -38,6 +38,19 @@ from backlabel_verify_service.application.transcription_use_cases import (
     TranscribeDocumentUseCase,
     VerifyTranscriptionUseCase,
 )
+from backlabel_verify_service.application.task_workflow import (
+    BenchmarkWorkflow,
+    ExpectedFieldResolver,
+    ExpectedFieldsNotFoundError,
+    PipelineResultInvalidError,
+    ProviderInvocationError,
+    SourceFileMissingError,
+    TaskArtifactPersistence,
+    build_task_error,
+    serialize_consensus_result,
+    serialize_parsed_document,
+    serialize_verification_result,
+)
 from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
@@ -48,22 +61,6 @@ from backlabel_verify_service.domain.models import (
     VerificationStatus,
 )
 from backlabel_verify_service.domain.verification import compare_extractions
-
-
-class SourceFileMissingError(RuntimeError):
-    pass
-
-
-class ExpectedFieldsNotFoundError(LookupError):
-    pass
-
-
-class PipelineResultInvalidError(RuntimeError):
-    pass
-
-
-class ProviderInvocationError(RuntimeError):
-    pass
 
 
 class VerifyDocumentUseCase:
@@ -102,6 +99,12 @@ class VerifyDocumentUseCase:
         self._agent_verify_document_use_case = agent_verify_document_use_case
         self._agent_block_verify_document_use_case = agent_block_verify_document_use_case
         self._extra_pipeline_capabilities = list(extra_pipeline_capabilities or [])
+        self._expected_field_resolver = ExpectedFieldResolver(expected_field_provider)
+        self._artifact_persistence = TaskArtifactPersistence(
+            artifact_index_repository=artifact_index_repository,
+            artifact_content_store=artifact_content_store,
+            telemetry_recorder=telemetry_recorder,
+        )
 
     async def submit(
         self,
@@ -428,43 +431,22 @@ class VerifyDocumentUseCase:
         pipeline_profiles: list[PipelineProfile],
         debug: bool,
     ) -> VerificationBenchmarkResult:
-        if not pipeline_profiles:
-            raise ValueError("benchmark 至少需要一条 pipeline")
-
-        expected_fields = await self._resolve_expected_fields(
-            document_id=document_id,
-            template_id=template_id,
+        workflow = BenchmarkWorkflow(
+            agent_verify_document_use_case=self._agent_verify_document_use_case,
+            agent_block_verify_document_use_case=self._agent_block_verify_document_use_case,
+            submit_without_dispatch=self.submit_without_dispatch,
+            run_task=self.run,
+            get_task=self.get_task,
+            resolve_expected_fields=self._expected_field_resolver.resolve,
         )
-        expected_field_inputs = [
-            ExpectedFieldInput(
-                field_key=field.field_key,
-                expected_text=field.expected_text,
-                comparison_rule=field.comparison_rule,
-                required=True,
-                review_confidence_threshold=field.review_confidence_threshold,
-            )
-            for field in expected_fields
-        ]
-        pipeline_results = [
-            await self._run_benchmark_pipeline(
-                filename=filename,
-                file_bytes=file_bytes,
-                content_type=content_type,
-                document_id=document_id,
-                expected_fields=expected_field_inputs,
-                pipeline_profile=pipeline_profile,
-                debug=debug,
-            )
-            for pipeline_profile in pipeline_profiles
-        ]
-        return VerificationBenchmarkResult(
+        return await workflow.run_verification_benchmark(
+            filename=filename,
+            file_bytes=file_bytes,
+            content_type=content_type,
             document_id=document_id,
             template_id=template_id,
-            pipeline_results=pipeline_results,
-            field_comparisons=self._build_benchmark_field_comparisons(
-                expected_fields=expected_field_inputs,
-                pipeline_results=pipeline_results,
-            ),
+            pipeline_profiles=pipeline_profiles,
+            debug=debug,
         )
 
     async def run_benchmark(
@@ -477,22 +459,22 @@ class VerifyDocumentUseCase:
         pipeline_profiles: list[PipelineProfile],
         debug: bool,
     ) -> list[VerificationTask]:
-        results: list[VerificationTask] = []
-        for pipeline_profile in pipeline_profiles:
-            task = await self.submit_without_dispatch(
-                filename=filename,
-                file_bytes=file_bytes,
-                content_type=content_type,
-                document_id=document_id,
-                pipeline_profile=pipeline_profile,
-                template_id=None,
-                debug=debug,
-            )
-            await self.run(task.task_id)
-            finished_task = await self.get_task(task.task_id)
-            if finished_task is not None:
-                results.append(finished_task)
-        return results
+        workflow = BenchmarkWorkflow(
+            agent_verify_document_use_case=self._agent_verify_document_use_case,
+            agent_block_verify_document_use_case=self._agent_block_verify_document_use_case,
+            submit_without_dispatch=self.submit_without_dispatch,
+            run_task=self.run,
+            get_task=self.get_task,
+            resolve_expected_fields=self._expected_field_resolver.resolve,
+        )
+        return await workflow.run_benchmark(
+            filename=filename,
+            file_bytes=file_bytes,
+            content_type=content_type,
+            document_id=document_id,
+            pipeline_profiles=pipeline_profiles,
+            debug=debug,
+        )
 
     async def _run_legacy_task(self, task: VerificationTask) -> None:
         source_file_bytes = await self._load_source_file(task)
@@ -534,7 +516,7 @@ class VerifyDocumentUseCase:
             extraction_items=pipeline_result.extraction_items,
             pipeline_profile=task.pipeline_profile,
         )
-        await self._save_artifact(
+        await self._artifact_persistence.save_artifact(
             task=task,
             stage_name="verification_report",
             provider_name="verification-kernel",
@@ -596,12 +578,12 @@ class VerifyDocumentUseCase:
                 consensus_execution.provider_events,
             )
             task.consensus_transcription = consensus_execution.consensus_transcription_result
-            await self._save_artifact(
+            await self._artifact_persistence.save_artifact(
                 task=task,
                 stage_name="consensus_result",
                 provider_name="consensus-react",
                 content_type="application/json",
-                content=json.dumps(self._serialize_consensus_result(task.consensus_transcription), ensure_ascii=False),
+                content=json.dumps(serialize_consensus_result(task.consensus_transcription), ensure_ascii=False),
             )
             task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
             return
@@ -653,12 +635,12 @@ class VerifyDocumentUseCase:
                 [],
             )
             task.verification = verification_execution.verification_result
-            await self._save_artifact(
+            await self._artifact_persistence.save_artifact(
                 task=task,
                 stage_name="verification_result",
                 provider_name="verification-kernel-v2",
                 content_type="application/json",
-                content=json.dumps(self._serialize_verification_result(task.verification), ensure_ascii=False),
+                content=json.dumps(serialize_verification_result(task.verification), ensure_ascii=False),
             )
         task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
 
@@ -675,12 +657,12 @@ class VerifyDocumentUseCase:
         )
         task.transcription = execution.transcription_result
         task.verification = execution.verification_result
-        await self._save_artifact(
+        await self._artifact_persistence.save_artifact(
             task=task,
             stage_name="verification_result",
             provider_name="verification-kernel-v2",
             content_type="application/json",
-            content=json.dumps(self._serialize_verification_result(task.verification), ensure_ascii=False),
+            content=json.dumps(serialize_verification_result(task.verification), ensure_ascii=False),
         )
         task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
 
@@ -697,12 +679,12 @@ class VerifyDocumentUseCase:
         )
         task.transcription = execution.transcription_result
         task.verification = execution.verification_result
-        await self._save_artifact(
+        await self._artifact_persistence.save_artifact(
             task=task,
             stage_name="verification_result",
             provider_name="verification-kernel-v2",
             content_type="application/json",
-            content=json.dumps(self._serialize_verification_result(task.verification), ensure_ascii=False),
+            content=json.dumps(serialize_verification_result(task.verification), ensure_ascii=False),
         )
         task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
 
@@ -722,44 +704,18 @@ class VerifyDocumentUseCase:
         await self._job_dispatcher.dispatch(task.task_id)
 
     async def _save_source_file(self, *, task: VerificationTask, file_bytes: bytes) -> ArtifactStoragePointer:
-        artifact_id = f"artifact_{uuid4().hex}"
         resolved_content_type = self._resolve_content_type(task.content_type)
-        storage_pointer = await self._artifact_content_store.put_bytes(
-            task_id=task.task_id,
-            artifact_id=artifact_id,
-            content=file_bytes,
-            content_type=resolved_content_type,
+        return await self._artifact_persistence.save_source_file(
+            task=task,
+            file_bytes=file_bytes,
+            resolved_content_type=resolved_content_type,
         )
-        artifact = ArtifactReference(
-            artifact_id=artifact_id,
-            stage_name="source_file",
-            provider_name="upload",
-            content_type=resolved_content_type,
-            storage_uri=storage_pointer.storage_uri,
-            summary={
-                "filename": task.filename,
-                "contentLength": storage_pointer.content_length,
-            },
-        )
-        await self._artifact_index_repository.save_reference(task.task_id, artifact)
-        self.telemetry_recorder.record_artifact_stored(
-            trace_id=task.trace_id,
-            task_id=task.task_id,
-            pipeline_profile=task.pipeline_profile.value,
-            provider_name="upload",
-            stage_name="source_file",
-            content_type=resolved_content_type,
-            content_length=storage_pointer.content_length,
-        )
-        return storage_pointer
 
     async def _load_source_file(self, task: VerificationTask) -> bytes:
-        if task.source_file_ref is None:
-            raise SourceFileMissingError(task.task_id)
-        content = await self._artifact_content_store.get_bytes(task.source_file_ref.storage_key)
-        if content is None:
-            raise SourceFileMissingError(task.task_id)
-        return content
+        return await self._artifact_persistence.load_source_file(
+            task=task,
+            source_file_missing_error=SourceFileMissingError,
+        )
 
     async def _prepare_source_document(self, *, task: VerificationTask, source_file_bytes: bytes):
         try:
@@ -774,7 +730,7 @@ class VerifyDocumentUseCase:
             raise SourceDocumentPreprocessError(str(error)) from error
 
         if prepared_source.preprocessed:
-            await self._save_artifact(
+            await self._artifact_persistence.save_artifact(
                 task=task,
                 stage_name="svg_to_png",
                 provider_name=prepared_source.preprocessor_name or "source-document-preprocessor",
@@ -820,12 +776,12 @@ class VerifyDocumentUseCase:
         except Exception as error:
             raise StructuredDocumentParseError(str(error)) from error
 
-        await self._save_artifact(
+        await self._artifact_persistence.save_artifact(
             task=task,
             stage_name="document_parse",
             provider_name=parsed_document.parser_name,
             content_type="application/json",
-            content=json.dumps(self._serialize_parsed_document(parsed_document), ensure_ascii=False),
+            content=json.dumps(serialize_parsed_document(parsed_document), ensure_ascii=False),
             summary={
                 "pageCount": len(parsed_document.pages),
                 "blockCount": len(parsed_document.blocks),
@@ -844,14 +800,10 @@ class VerifyDocumentUseCase:
         return parsed_document
 
     async def _fetch_expected_fields(self, task: VerificationTask) -> list[object]:
-        try:
-            fields = await self._resolve_expected_fields(
-                document_id=task.document_id,
-                template_id=task.template_id,
-            )
-        except LookupError as error:
-            raise ExpectedFieldsNotFoundError(task.document_id) from error
-        return fields
+        return await self._expected_field_resolver.fetch_for_task(
+            document_id=task.document_id,
+            template_id=task.template_id,
+        )
 
     async def _resolve_expected_fields(
         self,
@@ -859,104 +811,9 @@ class VerifyDocumentUseCase:
         document_id: str | None,
         template_id: str | None,
     ) -> list[object]:
-        try:
-            fields = await self._expected_field_provider.fetch(document_id, template_id)
-        except LookupError as error:
-            raise ExpectedFieldsNotFoundError(document_id) from error
-        if not fields:
-            raise ExpectedFieldsNotFoundError(document_id)
-        return fields
-
-    async def _run_benchmark_pipeline(
-        self,
-        *,
-        filename: str,
-        file_bytes: bytes,
-        content_type: str | None,
-        document_id: str,
-        expected_fields: list[ExpectedFieldInput],
-        pipeline_profile: PipelineProfile,
-        debug: bool,
-    ) -> PipelineBenchmarkPipelineResult:
-        if pipeline_profile == PipelineProfile.AGENT_VLM_ONLY:
-            if self._agent_verify_document_use_case is None:
-                raise PipelineNotSupportedError(pipeline_profile.value)
-            execution = await self._agent_verify_document_use_case.execute(
-                filename=filename,
-                content_type=content_type,
-                source_file_bytes=file_bytes,
-                expected_fields=expected_fields,
-                document_id=document_id,
-                debug=debug,
-                trace_id=f"benchmark_trace_{uuid4().hex}",
-            )
-            return PipelineBenchmarkPipelineResult(
-                pipeline_profile=pipeline_profile,
-                verification_result=execution.verification_result,
-            )
-        if pipeline_profile == PipelineProfile.AGENT_BLOCK_VLM:
-            if self._agent_block_verify_document_use_case is None:
-                raise PipelineNotSupportedError(pipeline_profile.value)
-            execution = await self._agent_block_verify_document_use_case.execute(
-                task_id=f"benchmark_task_{uuid4().hex}",
-                filename=filename,
-                content_type=content_type,
-                source_file_bytes=file_bytes,
-                expected_fields=expected_fields,
-                document_id=document_id,
-                debug=debug,
-                trace_id=f"benchmark_trace_{uuid4().hex}",
-            )
-            return PipelineBenchmarkPipelineResult(
-                pipeline_profile=pipeline_profile,
-                verification_result=execution.verification_result,
-            )
-        raise PipelineNotSupportedError(pipeline_profile.value)
-
-    def _build_benchmark_field_comparisons(
-        self,
-        *,
-        expected_fields: list[ExpectedFieldInput],
-        pipeline_results: list[PipelineBenchmarkPipelineResult],
-    ) -> list[PipelineBenchmarkFieldComparison]:
-        comparisons: list[PipelineBenchmarkFieldComparison] = []
-        for expected_field in expected_fields:
-            pipeline_items = [
-                PipelineBenchmarkFieldResult(
-                    pipeline_profile=pipeline_result.pipeline_profile,
-                    field_result=self._find_pipeline_field_result(
-                        pipeline_result=pipeline_result,
-                        expected_field=expected_field,
-                    ),
-                )
-                for pipeline_result in pipeline_results
-            ]
-            comparisons.append(
-                PipelineBenchmarkFieldComparison(
-                    field_key=expected_field.field_key,
-                    expected_text=expected_field.expected_text,
-                    pipeline_items=pipeline_items,
-                )
-            )
-        return comparisons
-
-    def _find_pipeline_field_result(
-        self,
-        *,
-        pipeline_result: PipelineBenchmarkPipelineResult,
-        expected_field: ExpectedFieldInput,
-    ) -> FieldVerificationResult:
-        for item in pipeline_result.verification_result.items:
-            if item.field_key == expected_field.field_key:
-                return item
-        return FieldVerificationResult(
-            field_key=expected_field.field_key,
-            expected_text=expected_field.expected_text,
-            actual_text="",
-            status=VerificationStatus.FAIL,
-            matched_rule=expected_field.comparison_rule.value,
-            decision_reason="benchmark_pipeline_missing_field",
-            recognized_text="",
+        return await self._expected_field_resolver.resolve(
+            document_id=document_id,
+            template_id=template_id,
         )
 
     def _validate_pipeline_result(self, extraction_items: list[object]) -> None:
@@ -970,109 +827,15 @@ class VerifyDocumentUseCase:
         stage_metrics: list[object],
         provider_events: list[dict[str, object]],
     ) -> None:
-        for provider_event in provider_events:
-            self.telemetry_recorder.record_event(
-                "provider_event",
-                task_id=task.task_id,
-                trace_id=task.trace_id,
-                pipeline_profile=task.pipeline_profile.value,
-                **provider_event,
-            )
-        for metric in stage_metrics:
-            self.telemetry_recorder.record_provider_stage(
-                trace_id=task.trace_id,
-                task_id=task.task_id,
-                pipeline_profile=task.pipeline_profile.value,
-                provider_name=metric.provider_name,
-                stage_name=metric.stage_name,
-                status=metric.status,
-                duration_ms=metric.duration_ms,
-                block_id=getattr(metric, "block_id", None),
-                round_index=getattr(metric, "round_index", None),
-                prompt_tokens=getattr(metric, "prompt_tokens", None),
-                completion_tokens=getattr(metric, "completion_tokens", None),
-            )
-
-        for artifact in stage_artifacts:
-            if not task.debug and not artifact.always_include:
-                continue
-            await self._save_artifact(
-                task=task,
-                stage_name=artifact.stage_name,
-                provider_name=artifact.provider_name,
-                content_type=artifact.content_type,
-                content=artifact.content,
-                summary=artifact.summary,
-                artifact_id=getattr(artifact, "artifact_id", None),
-                storage_pointer=getattr(artifact, "storage_pointer", None),
-            )
-
-    async def _save_artifact(
-        self,
-        *,
-        task: VerificationTask,
-        stage_name: str,
-        provider_name: str,
-        content_type: str,
-        content: str | bytes | None,
-        summary: dict[str, object] | None = None,
-        artifact_id: str | None = None,
-        storage_pointer: ArtifactStoragePointer | None = None,
-    ) -> None:
-        resolved_artifact_id = artifact_id or f"artifact_{uuid4().hex}"
-        if storage_pointer is None:
-            if content is None:
-                raise ValueError(f"artifact content missing for stage {stage_name}")
-            content_bytes = content.encode("utf-8") if isinstance(content, str) else content
-            storage_pointer = await self._artifact_content_store.put_bytes(
-                task_id=task.task_id,
-                artifact_id=resolved_artifact_id,
-                content=content_bytes,
-                content_type=content_type,
-            )
-        artifact_summary: dict[str, object] = {
-            "contentLength": storage_pointer.content_length,
-            **(summary or {}),
-        }
-        if isinstance(content, str):
-            artifact_summary["preview"] = content[:120]
-        artifact = ArtifactReference(
-            artifact_id=resolved_artifact_id,
-            stage_name=stage_name,
-            provider_name=provider_name,
-            content_type=content_type,
-            storage_uri=storage_pointer.storage_uri,
-            summary=artifact_summary,
-        )
-        await self._artifact_index_repository.save_reference(task.task_id, artifact)
-        self.telemetry_recorder.record_artifact_stored(
-            trace_id=task.trace_id,
-            task_id=task.task_id,
-            pipeline_profile=task.pipeline_profile.value,
-            provider_name=provider_name,
-            stage_name=stage_name,
-            content_type=content_type,
-            content_length=storage_pointer.content_length,
+        await self._artifact_persistence.persist_pipeline_result(
+            task=task,
+            stage_artifacts=stage_artifacts,
+            stage_metrics=stage_metrics,
+            provider_events=provider_events,
         )
 
     def _build_error(self, error: Exception) -> VerificationError:
-        if isinstance(error, SourceFileMissingError):
-            return VerificationError(code="SOURCE_FILE_MISSING", message=str(error), retryable=False)
-        if isinstance(error, SourceDocumentPreprocessError):
-            return VerificationError(code="SOURCE_FILE_PREPROCESS_FAILED", message=str(error), retryable=False)
-        if isinstance(error, StructuredDocumentParseError):
-            return VerificationError(code="STRUCTURED_DOCUMENT_PARSE_FAILED", message=str(error), retryable=False)
-        if isinstance(error, PipelineNotSupportedError):
-            return VerificationError(code="PIPELINE_NOT_SUPPORTED", message=str(error), retryable=False)
-        if isinstance(error, ExpectedFieldsNotFoundError):
-            return VerificationError(code="EXPECTED_FIELDS_NOT_FOUND", message=str(error), retryable=False)
-        if isinstance(error, PipelineResultInvalidError):
-            return VerificationError(code="PIPELINE_RESULT_INVALID", message=str(error), retryable=False)
-        if isinstance(error, TimeoutError):
-            return VerificationError(code="PROVIDER_TIMEOUT", message=str(error), retryable=True)
-        if isinstance(error, ProviderInvocationError):
-            return VerificationError(code="PROVIDER_INVOCATION_FAILED", message=str(error), retryable=False)
-        return VerificationError(code="TASK_EXECUTION_FAILED", message=str(error), retryable=False)
+        return build_task_error(error)
 
     def _record_task_finished(self, task: VerificationTask, total_duration_ms: float, *, status: str) -> None:
         self.telemetry_recorder.record_event(
@@ -1096,117 +859,3 @@ class VerifyDocumentUseCase:
     def _is_pdf(self, filename: str, content_type: str | None) -> bool:
         normalized_content_type = self._resolve_content_type(content_type)
         return normalized_content_type == "application/pdf" or filename.lower().endswith(".pdf")
-
-    def _serialize_parsed_document(self, parsed_document: ParsedDocument) -> dict[str, object]:
-        return {
-            "filename": parsed_document.filename,
-            "contentType": parsed_document.content_type,
-            "parserName": parsed_document.parser_name,
-            "pageCount": len(parsed_document.pages),
-            "blockCount": len(parsed_document.blocks),
-            "pages": [
-                {
-                    "pageNumber": page.page_number,
-                    "width": page.width,
-                    "height": page.height,
-                    "mimeType": page.image_ref.mime_type,
-                }
-                for page in parsed_document.pages
-            ],
-            "blocks": [
-                {
-                    "blockId": block.block_id,
-                    "pageNumber": block.page_number,
-                    "blockType": block.block_type,
-                    "text": block.text,
-                    "readingOrder": block.reading_order,
-                    "coordinateSpace": block.coordinate_space.value,
-                    "bbox": {
-                        "left": block.bounding_box.left,
-                        "top": block.bounding_box.top,
-                        "width": block.bounding_box.width,
-                        "height": block.bounding_box.height,
-                    },
-                    "confidence": {
-                        "text": block.confidence.text if block.confidence is not None else None,
-                        "layout": block.confidence.layout if block.confidence is not None else None,
-                    },
-                }
-                for block in parsed_document.blocks
-            ],
-        }
-
-    def _serialize_verification_result(self, verification_result) -> dict[str, object]:
-        return {
-            "status": verification_result.status.value,
-            "summary": {
-                "checkedFieldCount": verification_result.summary.checked_field_count,
-                "passCount": verification_result.summary.pass_count,
-                "failCount": verification_result.summary.fail_count,
-                "reviewCount": verification_result.summary.review_count,
-            },
-            "items": [
-                {
-                    "fieldKey": item.field_key,
-                    "expectedText": item.expected_text,
-                    "actualText": item.actual_text,
-                    "status": item.status.value,
-                    "matchedRule": item.matched_rule,
-                    "decisionReason": item.decision_reason,
-                    "recognizedText": item.recognized_text,
-                    "diffs": item.diffs,
-                }
-                for item in verification_result.items
-            ],
-        }
-
-    def _serialize_consensus_result(self, consensus_result) -> dict[str, object]:
-        return {
-            "summary": {
-                "totalBlockCount": consensus_result.summary.total_block_count,
-                "agreedBlockCount": consensus_result.summary.agreed_block_count,
-                "reviewBlockCount": consensus_result.summary.review_block_count,
-                "providerNames": consensus_result.summary.provider_names,
-            },
-            "fullText": consensus_result.full_text,
-            "blocks": [
-                {
-                    "blockId": block.block_id,
-                    "blockType": block.block_type,
-                    "bbox": {
-                        "left": block.bounding_box.left,
-                        "top": block.bounding_box.top,
-                        "width": block.bounding_box.width,
-                        "height": block.bounding_box.height,
-                    },
-                    "finalText": block.final_text,
-                    "consensusStatus": block.consensus_status.value,
-                    "recheckCount": block.recheck_count,
-                    "candidates": [
-                        {
-                            "providerName": candidate.provider_name,
-                            "round": candidate.round_index,
-                            "text": candidate.text,
-                            "confidence": candidate.confidence,
-                            "normalizedText": candidate.normalized_text,
-                        }
-                        for candidate in block.candidates
-                    ],
-                }
-                for block in consensus_result.blocks
-            ],
-            "reviewItems": [
-                {
-                    "blockId": item.block_id,
-                    "reason": item.reason,
-                    "focusBbox": {
-                        "left": item.focus_bounding_box.left,
-                        "top": item.focus_bounding_box.top,
-                        "width": item.focus_bounding_box.width,
-                        "height": item.focus_bounding_box.height,
-                    },
-                    "providerDisagreements": item.provider_disagreements,
-                }
-                for item in consensus_result.review_items
-            ],
-        }

@@ -7,6 +7,7 @@ from time import perf_counter
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     FieldAgentExecution,
+    build_prompt_manifest_digest,
     TranscriptionResult,
 )
 from backlabel_verify_service.application.pipeline_registry import StageArtifact, StageMetric
@@ -16,7 +17,6 @@ from backlabel_verify_service.application.ports import (
     SourceDocumentPreprocessError,
     SourceDocumentPreprocessor,
 )
-from backlabel_verify_service.data.prompt_registry import build_manifest_digest
 from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.domain.models import (
     BoundingBox,
@@ -146,7 +146,7 @@ class AgentOrchestratorUseCase:
                     "promptNames": [item.name for item in prompt_manifest],
                     "promptVersions": {item.name: item.version for item in prompt_manifest},
                     "promptSha256ByName": {item.name: item.sha256 for item in prompt_manifest},
-                    "manifestDigest": build_manifest_digest(prompt_manifest),
+                    "manifestDigest": build_prompt_manifest_digest(prompt_manifest),
                 },
             )
         )

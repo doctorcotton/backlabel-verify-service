@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from hashlib import sha256
 
 from backlabel_verify_service.domain.models import (
     ArtifactReference,
@@ -348,6 +349,11 @@ class PromptManifestEntry:
     path: str
     version: str
     sha256: str
+
+
+def build_prompt_manifest_digest(manifest: list["PromptManifestEntry"]) -> str:
+    digest_input = "\n".join(f"{item.name}:{item.sha256}" for item in manifest)
+    return sha256(digest_input.encode("utf-8")).hexdigest()
 
 
 @dataclass(slots=True, frozen=True)

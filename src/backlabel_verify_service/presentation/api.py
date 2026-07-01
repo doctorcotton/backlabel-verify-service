@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from backlabel_verify_service.application.models import TaskKind, VerificationTask
 from backlabel_verify_service.application.pipeline_registry import PipelineNotSupportedError
 from backlabel_verify_service.application.service import VerificationApplicationService
+from backlabel_verify_service.bootstrap.service_builder import build_default_service
 from backlabel_verify_service.application.use_cases import ExpectedFieldsNotFoundError
 from backlabel_verify_service.domain.models import ComparisonRule, ExpectedFieldInput, PipelineProfile
 from backlabel_verify_service.presentation.schemas import (
@@ -180,7 +181,7 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
 
 
 def create_app(service: VerificationApplicationService | None = None) -> FastAPI:
-    resolved_service = service or VerificationApplicationService.build_default()
+    resolved_service = service or build_default_service()
     app = FastAPI(title="Backlabel Verify Service")
 
     @app.get("/metrics")

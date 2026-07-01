@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
+
+from hashlib import sha256
 
 from backlabel_verify_service.application.models import PromptManifestEntry
 
@@ -46,8 +47,3 @@ class FilePromptRegistry:
         )
         self._cache[prompt_name] = document
         return document
-
-
-def build_manifest_digest(manifest: list[PromptManifestEntry]) -> str:
-    digest_input = "\n".join(f"{item.name}:{item.sha256}" for item in manifest)
-    return sha256(digest_input.encode("utf-8")).hexdigest()
