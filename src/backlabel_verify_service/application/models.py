@@ -58,8 +58,10 @@ class VerificationTask:
     consensus_transcription: ConsensusTranscriptionResult | None = None
     error: VerificationError | None = None
     source_file_ref: ArtifactStoragePointer | None = None
+    layout_evidence_ref: ArtifactStoragePointer | None = None
     artifacts: list[ArtifactReference] = field(default_factory=list)
     expected_fields_input: list[ExpectedFieldInput] = field(default_factory=list)
+    expected_full_text: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -275,6 +277,36 @@ class RegionTranscriptionResult:
     rationale: str
 
 
+class GlyphWindowReliability(StrEnum):
+    EXACT = "EXACT"
+    HEURISTIC = "HEURISTIC"
+    UNRESOLVED = "UNRESOLVED"
+
+
+@dataclass(slots=True, frozen=True)
+class OutlineUnitEvidence:
+    outline_unit_id: str
+    field_key: str | None
+    fingerprint: str | None
+    bounding_box: BoundingBox | None
+    eligible: bool
+    eligibility_reasons: tuple[str, ...]
+    reading_order: int | None
+
+
+@dataclass(slots=True, frozen=True)
+class ParsedOutlineEvidence:
+    schema_version: str | None
+    regions_by_key: dict[str, BoundingBox]
+    units_by_key: dict[str, tuple[OutlineUnitEvidence, ...]]
+    visual_profile_version: str | None = None
+    fingerprint_algorithm: str | None = None
+    reference_image_verified: bool = False
+    integrity_verified: bool = False
+    truncated: bool = False
+    error: str | None = None
+
+
 @dataclass(slots=True, frozen=True)
 class GlyphWindow:
     char_index: int
@@ -286,6 +318,7 @@ class GlyphWindow:
     width_px: int
     height_px: int
     segmentation_mode: str
+    reliability: GlyphWindowReliability = GlyphWindowReliability.HEURISTIC
 
 
 @dataclass(slots=True, frozen=True)
@@ -308,6 +341,11 @@ class ProviderRegionOcrResult:
     audit_flags: list[dict[str, object]] = field(default_factory=list)
     pixel_refine_events: list[dict[str, object]] = field(default_factory=list)
     unresolved_ambiguities: list[str] = field(default_factory=list)
+    provider_tier: str = "unknown"
+    circuit_state: str = "unavailable"
+    provider_inflight: int = 0
+    provider_wait_timeout_count: int = 0
+    provider_wait_ms: float = 0.0
 
 
 @dataclass(slots=True, frozen=True)
@@ -316,6 +354,39 @@ class CandidateOcrMatrix:
     crop: LosslessCropResult | None
     provider_results: list[ProviderRegionOcrResult]
     crop_error: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class PlannedFieldCapture:
+    candidate: RegionCandidate
+    crop: LosslessCropResult | None
+    crop_error: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class PreparedFieldCapture:
+    field_plan: AgentFieldPlan
+    candidate_attempts: list[list[RegionCandidate]]
+    planned_captures: list[PlannedFieldCapture]
+
+
+@dataclass(slots=True, frozen=True)
+class DocumentCapturePlanField:
+    field_key: str
+    candidates: list[RegionCandidate]
+
+
+@dataclass(slots=True, frozen=True)
+class DocumentCapturePlan:
+    fields: list[DocumentCapturePlanField]
+
+
+@dataclass(slots=True, frozen=True)
+class DocumentFieldCaptureBundle:
+    plan: DocumentCapturePlan
+    prepared_fields: list[PreparedFieldCapture]
+    stage_metric_payloads: list[dict[str, object]] = field(default_factory=list)
+    capture_sheet_png: bytes | None = None
 
 
 @dataclass(slots=True, frozen=True)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from time import perf_counter
 
 from backlabel_verify_service.application.block_verification_input_assembler import BlockVerificationInputAssembler
@@ -13,21 +14,32 @@ from backlabel_verify_service.application.ports import (
     SourceDocumentPreprocessError,
     SourceDocumentPreprocessor,
     TaskLogManagerFactory,
+    VisualEvidenceService,
 )
 from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.domain.models import (
     ExpectedFieldInput,
     FieldVerificationResult,
+    FullDocumentVerification,
     NormalizedDocument,
     PipelineProfile,
     TranscriptBlock,
     TranscriptLine,
     VerificationEvidence,
+    VerificationMismatchLocation,
+    VerificationOverlaySummary,
+    VerificationReviewItem,
     VerificationResult,
+    VerificationStatus,
     VerificationSummary,
     WorkflowStage,
 )
-from backlabel_verify_service.domain.verification import compare_extractions
+from backlabel_verify_service.domain.verification import (
+    apply_deterministic_visual_gate,
+    build_character_diffs,
+    compare_extractions,
+    normalize_text,
+)
 
 
 @dataclass(slots=True)
@@ -57,12 +69,14 @@ class AgentBlockOrchestratorUseCase:
         block_workflow_runtime: BlockWorkflowRuntime,
         block_verification_input_assembler: BlockVerificationInputAssembler,
         task_log_manager_factory: TaskLogManagerFactory,
+        visual_evidence_service: VisualEvidenceService | None = None,
     ) -> None:
         self._source_document_preprocessor = source_document_preprocessor
         self._prompt_registry = prompt_registry
         self._block_workflow_runtime = block_workflow_runtime
         self._block_verification_input_assembler = block_verification_input_assembler
         self._task_log_manager_factory = task_log_manager_factory
+        self._visual_evidence_service = visual_evidence_service
 
     @traceable_stage("agent_block_execute", run_type="chain")
     async def execute(
@@ -73,6 +87,8 @@ class AgentBlockOrchestratorUseCase:
         content_type: str | None,
         source_file_bytes: bytes,
         expected_fields: list[ExpectedFieldInput],
+        expected_full_text: str | None,
+        layout_evidence_bytes: bytes | None = None,
         document_id: str | None,
         debug: bool,
         trace_id: str = "agent-block-trace",
@@ -241,7 +257,109 @@ class AgentBlockOrchestratorUseCase:
         verification_result = self._build_verification_result(
             expected_fields=expected_fields,
             transcription_result=transcription_result,
+            execution=block_execution,
+            expected_full_text=expected_full_text,
         )
+        if self._visual_evidence_service is not None:
+            visual_started_at = perf_counter()
+            visual_evidence, overlay_image = await self._visual_evidence_service.assess(
+                image_bytes=prepared_source.file_bytes,
+                expected_fields=expected_fields,
+                verification_result=verification_result,
+                layout_evidence_bytes=layout_evidence_bytes,
+            )
+            apply_deterministic_visual_gate(
+                verification_result,
+                visual_evidence=visual_evidence,
+                has_unresolved_ambiguity=self._has_unresolved_provider_ambiguity(block_execution),
+            )
+            visual_status = "succeeded" if visual_evidence.layout_evidence_error is None else "unresolved"
+            stage_metrics.append(
+                StageMetric(
+                    stage_name="visual_evidence",
+                    provider_name=self._visual_evidence_service.provider_name,
+                    status=visual_status,
+                    duration_ms=(perf_counter() - visual_started_at) * 1000,
+                )
+            )
+            task_log_manager.record(
+                stage_name="visual_evidence",
+                event_name="outline_evidence_assessed",
+                status=visual_status,
+                payload={
+                    "evidenceSource": visual_evidence.evidence_source,
+                    "referenceImageVerified": visual_evidence.reference_image_verified,
+                    "layoutEvidenceError": visual_evidence.layout_evidence_error,
+                    "unknownGlyphCount": visual_evidence.unknown_glyph_count,
+                    "ambiguousGlyphCount": visual_evidence.ambiguous_glyph_count,
+                    "finalStatus": verification_result.status.value,
+                },
+            )
+            stage_artifacts.append(
+                StageArtifact(
+                    stage_name="visual_evidence",
+                    provider_name=self._visual_evidence_service.provider_name,
+                    content_type="application/json",
+                    content=json.dumps(
+                        {
+                            "evidenceLevel": visual_evidence.evidence_level.value,
+                            "layoutEvidenceError": visual_evidence.layout_evidence_error,
+                            "fieldCount": len(visual_evidence.fields),
+                            "referenceImageVerified": visual_evidence.reference_image_verified,
+                            "unknownGlyphCount": visual_evidence.unknown_glyph_count,
+                            "ambiguousGlyphCount": visual_evidence.ambiguous_glyph_count,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    always_include=True,
+                )
+                )
+            if visual_evidence.unknown_glyphs:
+                stage_artifacts.append(
+                    StageArtifact(
+                        stage_name="unknown_glyphs",
+                        provider_name=self._visual_evidence_service.provider_name,
+                        content_type="application/json",
+                        content=json.dumps(
+                            {
+                                "schemaVersion": "unknown-glyphs/v1",
+                                "visualProfileVersion": visual_evidence.visual_profile_version,
+                                "glyphs": visual_evidence.unknown_glyphs,
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                        always_include=True,
+                    )
+                )
+            if overlay_image is not None:
+                stage_artifacts.append(
+                    StageArtifact(
+                        stage_name="verification_overlay_image",
+                        provider_name=self._visual_evidence_service.provider_name,
+                        content_type="image/png",
+                        content=overlay_image,
+                        always_include=True,
+                        summary={"evidenceLevel": visual_evidence.evidence_level.value},
+                    )
+                )
+                if visual_evidence.unknown_glyphs:
+                    contact_sheet = self._visual_evidence_service.render_unknown_glyph_contact_sheet(
+                        image_bytes=prepared_source.file_bytes,
+                        visual_evidence=visual_evidence,
+                    )
+                    if contact_sheet is None:
+                        contact_sheet = overlay_image
+                    stage_artifacts.append(
+                        StageArtifact(
+                            stage_name="unknown_glyphs_contact_sheet",
+                            provider_name=self._visual_evidence_service.provider_name,
+                            content_type="image/png",
+                            content=contact_sheet,
+                            always_include=True,
+                            summary={"unknownGlyphCount": visual_evidence.unknown_glyph_count},
+                        )
+                    )
         task_log_manager.record(
             stage_name="compare_fields",
             event_name="verification_finished",
@@ -249,6 +367,7 @@ class AgentBlockOrchestratorUseCase:
             payload={
                 "status": verification_result.status.value,
                 "checkedFieldCount": verification_result.summary.checked_field_count,
+                "autoPassEligible": verification_result.full_document.auto_pass_eligible if verification_result.full_document is not None else None,
             },
         )
         stage_artifacts.append(
@@ -260,12 +379,56 @@ class AgentBlockOrchestratorUseCase:
                     {
                         "status": verification_result.status.value,
                         "checkedFieldCount": verification_result.summary.checked_field_count,
+                        "autoPassEligible": verification_result.full_document.auto_pass_eligible if verification_result.full_document is not None else None,
                     },
                     ensure_ascii=False,
                 ),
                 always_include=True,
             )
         )
+        if verification_result.full_document is not None:
+            stage_artifacts.append(
+                StageArtifact(
+                    stage_name="verification_overlay",
+                    provider_name="verification-overlay-builder",
+                    content_type="application/json",
+                    content=json.dumps(
+                        {
+                            "overlaySummary": {
+                                "textBlockCount": verification_result.full_document.overlay_summary.text_block_count if verification_result.full_document.overlay_summary is not None else 0,
+                                "suspiciousBlockCount": verification_result.full_document.overlay_summary.suspicious_block_count if verification_result.full_document.overlay_summary is not None else 0,
+                                "suspiciousCharCount": verification_result.full_document.overlay_summary.suspicious_char_count if verification_result.full_document.overlay_summary is not None else 0,
+                                "lowConfidenceBlockCount": verification_result.full_document.overlay_summary.low_confidence_block_count if verification_result.full_document.overlay_summary is not None else 0,
+                            },
+                            "reviewItems": [
+                                {
+                                    "blockId": item.block_id,
+                                    "reason": item.reason,
+                                    "recognizedText": item.recognized_text,
+                                    "confidence": item.confidence,
+                                    "boundingBox": (
+                                        {
+                                            "left": item.bounding_box.left,
+                                            "top": item.bounding_box.top,
+                                            "width": item.bounding_box.width,
+                                            "height": item.bounding_box.height,
+                                        }
+                                        if item.bounding_box is not None
+                                        else None
+                                    ),
+                                }
+                                for item in verification_result.full_document.review_items
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    always_include=True,
+                    summary={
+                        "reviewItemCount": len(verification_result.full_document.review_items),
+                        "autoPassEligible": verification_result.full_document.auto_pass_eligible,
+                    },
+                )
+            )
         stage_metrics.append(_stage_metric("compare_fields", "agent-harness", verification_started_at))
         stage_artifacts.append(
             StageArtifact(
@@ -283,6 +446,13 @@ class AgentBlockOrchestratorUseCase:
             stage_artifacts=stage_artifacts,
             stage_metrics=stage_metrics,
             provider_events=provider_events,
+        )
+
+    def _has_unresolved_provider_ambiguity(self, execution: BlockAgentExecution) -> bool:
+        return any(
+            provider_result.unresolved_ambiguities
+            for decision in execution.decisions
+            for provider_result in decision.provider_results
         )
 
     def _build_block_stage_artifacts(
@@ -361,6 +531,11 @@ class AgentBlockOrchestratorUseCase:
                                     "rationale": result.rationale,
                                     "normalizedText": result.normalized_text,
                                     "errorMessage": result.error_message,
+                                    "tier": result.provider_tier,
+                                    "circuitState": result.circuit_state,
+                                    "inflight": result.provider_inflight,
+                                    "waitTimeoutCount": result.provider_wait_timeout_count,
+                                    "waitMs": result.provider_wait_ms,
                                 }
                                 for result in matrix.provider_results
                             ],
@@ -469,6 +644,8 @@ class AgentBlockOrchestratorUseCase:
         *,
         expected_fields: list[ExpectedFieldInput],
         transcription_result,
+        execution: BlockAgentExecution,
+        expected_full_text: str | None,
     ) -> VerificationResult:
         required_fields = self._block_verification_input_assembler.resolve_expected_fields(expected_fields)
         extraction_items = self._block_verification_input_assembler.assemble(
@@ -480,6 +657,11 @@ class AgentBlockOrchestratorUseCase:
             expected_fields=required_fields,
             extraction_items=extraction_items,
             pipeline_profile=PipelineProfile.AGENT_BLOCK_VLM,
+        )
+        full_document = self._build_full_document_verification(
+            transcription_result=transcription_result,
+            execution=execution,
+            expected_full_text=expected_full_text,
         )
         return VerificationResult(
             status=report.status,
@@ -514,6 +696,84 @@ class AgentBlockOrchestratorUseCase:
                 )
                 for item in report.items
             ],
+            full_document=full_document,
+        )
+
+    def _build_full_document_verification(
+        self,
+        *,
+        transcription_result,
+        execution: BlockAgentExecution,
+        expected_full_text: str | None,
+    ) -> FullDocumentVerification | None:
+        if not expected_full_text:
+            return None
+        actual_text = transcription_result.full_text
+        diffs = build_character_diffs(expected_full_text, actual_text)
+        suspicious_blocks: list[VerificationReviewItem] = []
+        suspicious_char_count = 0
+        low_confidence_block_count = 0
+        for decision in sorted(execution.decisions, key=lambda item: item.reading_order):
+            if decision.ignore:
+                continue
+            reason_parts: list[str] = []
+            if decision.confidence < 0.9:
+                reason_parts.append("low_confidence_block")
+                low_confidence_block_count += 1
+            if decision.disagreeing_providers:
+                reason_parts.append("provider_conflict")
+            unresolved_ambiguities = [
+                ambiguity
+                for provider_result in decision.provider_results
+                for ambiguity in provider_result.unresolved_ambiguities
+            ]
+            if unresolved_ambiguities:
+                reason_parts.append("unresolved_ambiguity")
+            if not reason_parts:
+                continue
+            suspicious_char_count += max(len(unresolved_ambiguities), 1)
+            suspicious_blocks.append(
+                VerificationReviewItem(
+                    block_id=decision.chunk_id,
+                    reason=",".join(reason_parts),
+                    recognized_text=decision.recognized_text,
+                    bounding_box=decision.bounding_box,
+                    confidence=decision.confidence,
+                )
+            )
+        exact_match = actual_text == expected_full_text
+        normalized_match = normalize_text(actual_text) == normalize_text(expected_full_text)
+        auto_pass_eligible = exact_match and not suspicious_blocks
+        if auto_pass_eligible:
+            status = VerificationStatus.REVIEW
+            decision_reason = "full_text_exact_match_but_manual_gate_required"
+        elif exact_match or normalized_match:
+            status = VerificationStatus.REVIEW
+            decision_reason = "full_text_matched_but_manual_gate_required"
+        else:
+            similarity = SequenceMatcher(a=normalize_text(expected_full_text), b=normalize_text(actual_text)).ratio()
+            status = VerificationStatus.REVIEW
+            decision_reason = "full_text_mismatch_requires_review" if similarity < 1.0 else "manual_gate_required"
+        return FullDocumentVerification(
+            expected_text=expected_full_text,
+            actual_text=actual_text,
+            status=status,
+            matched_rule="verbatim_match",
+            decision_reason=decision_reason,
+            review_items=suspicious_blocks,
+            mismatch_location=VerificationMismatchLocation(
+                bounding_box=None,
+                diff_spans=diffs,
+            )
+            if diffs
+            else None,
+            auto_pass_eligible=auto_pass_eligible,
+            overlay_summary=VerificationOverlaySummary(
+                text_block_count=len([decision for decision in execution.decisions if not decision.ignore]),
+                suspicious_block_count=len(suspicious_blocks),
+                suspicious_char_count=suspicious_char_count,
+                low_confidence_block_count=low_confidence_block_count,
+            ),
         )
 
     def _resolve_content_type(self, content_type: str | None) -> str:

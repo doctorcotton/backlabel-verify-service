@@ -13,6 +13,7 @@ dependencies = [
   "httpx>=0.28.0,<1.0.0",
   "openai>=2.43.0,<3.0.0",
   "openai-agents>=0.6.1,<1.0.0",
+  "pillow>=11.0.0,<13.0.0",
   "pypdfium2>=5.9.0,<6.0.0",
   "pydantic>=2.11.0,<3.0.0",
   "python-dotenv>=1.1.1,<2.0.0",
@@ -20,6 +21,9 @@ dependencies = [
   "resvg_py>=0.3.2,<1.0.0",
   "uvicorn>=0.35.0,<1.0.0",
 ]
+
+[project.scripts]
+backlabel-glyph-dictionary = "backlabel_verify_service.cli.glyph_dictionary:main"
 
 [project.optional-dependencies]
 dev = [

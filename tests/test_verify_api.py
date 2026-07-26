@@ -6,7 +6,6 @@ from httpx import ASGITransport, AsyncClient
 from backlabel_verify_service.presentation.api import create_app
 from tests.support import RecordingExpectedFieldProvider, StubFieldWorkflowRuntime, build_test_service
 
-SVG_SAMPLE_BYTES = b'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#ffffff"/></svg>'
 PDF_SAMPLE_BYTES = b"%PDF-1.7 fake"
 
 
@@ -38,9 +37,10 @@ async def test_pipelines_endpoint_only_returns_agent_block_vlm(monkeypatch) -> N
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         pipelines_response = await client.get("/api/v1/pipelines")
         assert pipelines_response.status_code == 200
-        assert pipelines_response.json()["items"] == [
-            {"pipelineProfile": "agent_block_vlm", "providers": ["vllm_a", "vllm_b"]},
-        ]
+        providers = pipelines_response.json()["items"][0]["providers"]
+        assert [item["name"] for item in providers] == ["vllm_a", "vllm_b"]
+        assert [item["tier"] for item in providers] == ["primary", "secondary"]
+        assert all("baseUrl" not in item and "apiKey" not in item for item in providers)
 
 
 async def test_benchmark_verify_endpoint_returns_field_level_pipeline_comparison_and_supports_template_id() -> None:
@@ -88,10 +88,10 @@ async def test_benchmark_verify_endpoint_returns_field_level_pipeline_comparison
                     "actualText": "饮用水，白砂糖",
                     "recognizedText": "饮用水，白砂糖",
                 },
-                {
-                    "pipelineProfile": "agent_block_vlm",
-                    "status": "PASS",
-                    "decisionReason": "exact_text_matched",
+                    {
+                        "pipelineProfile": "agent_block_vlm",
+                        "status": "REVIEW",
+                        "decisionReason": "layout_evidence_missing",
                     "matchedRule": "verbatim_match",
                     "actualText": "饮用水，白砂糖",
                     "recognizedText": "饮用水，白砂糖",
@@ -158,7 +158,8 @@ async def test_verifications_endpoint_accepts_inline_expected_fields_json() -> N
         assert payload["transcription"]["fullText"] == "饮用水，白砂糖"
         assert payload["verification"]["summary"]["checkedFieldCount"] == 1
         assert payload["verification"]["items"][0]["actualText"] == "饮用水，白砂糖"
-        assert payload["verification"]["items"][0]["status"] == "PASS"
+        assert payload["verification"]["items"][0]["status"] == "REVIEW"
+        assert payload["verification"]["items"][0]["decisionReason"] == "layout_evidence_missing"
 
         metrics_response = await client.get("/metrics")
 
@@ -166,20 +167,17 @@ async def test_verifications_endpoint_accepts_inline_expected_fields_json() -> N
     assert 'backlabel_verify_tasks_total{pipeline_profile="agent_block_vlm",status="succeeded"} 1.0' in metrics_response.text
 
 
-async def test_verifications_endpoint_accepts_svg_upload_and_persists_png_artifact() -> None:
+async def test_verifications_endpoint_supports_expected_full_text_review_flow() -> None:
     transport = ASGITransport(app=create_app(service=build_test_service()))
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         response = await client.post(
             "/api/v1/verifications",
             data={
-                "documentId": "doc-pass",
+                "documentId": "doc-full-text",
                 "debug": "true",
-                "expectedFields": json.dumps(
-                    [{"fieldKey": "ingredients", "expectedText": "饮用水，白砂糖"}],
-                    ensure_ascii=False,
-                ),
+                "expectedFullText": "饮用水，白砂糖",
             },
-            files={"file": ("label.svg", SVG_SAMPLE_BYTES, "image/svg+xml")},
+            files={"file": ("label.png", b"fake-image", "image/png")},
         )
 
         assert response.status_code == 202
@@ -193,15 +191,29 @@ async def test_verifications_endpoint_accepts_svg_upload_and_persists_png_artifa
             await asyncio.sleep(0.01)
 
         assert task_response is not None
+        payload = task_response.json()
         artifacts_response = await client.get(f"/api/v1/tasks/{task_id}/artifacts")
         items = artifacts_response.json()["items"]
         stage_names = [item["stageName"] for item in items]
 
-    assert "source_file" in stage_names
-    assert "svg_to_png" in stage_names
-    assert "page_layout_plan" in stage_names
-    assert any(item["stageName"] == "source_file" and item["contentType"] == "image/svg+xml" for item in items)
-    assert any(item["stageName"] == "svg_to_png" and item["contentType"] == "image/png" for item in items)
+    assert payload["verification"]["fullDocument"]["expectedText"] == "饮用水，白砂糖"
+    assert payload["verification"]["fullDocument"]["actualText"] == "饮用水，白砂糖"
+    assert payload["verification"]["fullDocument"]["status"] == "REVIEW"
+    assert payload["verification"]["fullDocument"]["autoPassEligible"] is False
+    assert "verification_overlay" in stage_names
+
+
+async def test_verifications_endpoint_rejects_upload_over_configured_limit(monkeypatch) -> None:
+    monkeypatch.setenv("BACKLABEL_MAX_UPLOAD_BYTES", "8")
+    transport = ASGITransport(app=create_app(service=build_test_service()))
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/v1/verifications",
+            data={"expectedFields": '[{"fieldKey":"a","expectedText":"A"}]'},
+            files={"file": ("label.png", b"123456789", "image/png")},
+        )
+
+    assert response.status_code == 413
 
 
 async def test_verifications_endpoint_rejects_pdf_upload() -> None:
@@ -221,4 +233,24 @@ async def test_verifications_endpoint_rejects_pdf_upload() -> None:
         )
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "正式核对入口当前仅支持 PNG/JPG/SVG，PDF 请改走单独方案"
+    assert response.json()["detail"] == "正式核对入口当前仅支持 Adobe 导出的 PNG/JPG 单页大图，SVG/PDF 请改走单独方案"
+
+
+async def test_verifications_endpoint_rejects_svg_upload() -> None:
+    transport = ASGITransport(app=create_app(service=build_test_service()))
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/v1/verifications",
+            data={
+                "documentId": "doc-pass",
+                "debug": "true",
+                "expectedFields": json.dumps(
+                    [{"fieldKey": "ingredients", "expectedText": "饮用水，白砂糖"}],
+                    ensure_ascii=False,
+                ),
+            },
+            files={"file": ("label.svg", b"<svg></svg>", "image/svg+xml")},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "正式核对入口当前仅支持 Adobe 导出的 PNG/JPG 单页大图，SVG/PDF 请改走单独方案"

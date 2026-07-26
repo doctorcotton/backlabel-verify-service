@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 
 
 def _read_env(name: str) -> str:
@@ -83,8 +84,17 @@ def agent_logprob_margin_threshold() -> float:
 
 
 def agent_audit_confusion_sets() -> list[str]:
-    raw_value = _read_env("AGENT_AUDIT_CONFUSION_SETS") or "0O,o0,1Il,5S,2Z,8B"
-    values = [value.strip() for value in raw_value.split(",")]
+    raw_value = _read_env("AGENT_AUDIT_CONFUSION_SETS")
+    if not raw_value:
+        return ["0O", "o0", "1Il", "5S", "2Z", "8B", "己已巳", "未末", "口囗", "，,", "：:", "；;", "（）()"]
+    if raw_value.startswith("["):
+        try:
+            payload = json.loads(raw_value)
+        except json.JSONDecodeError:
+            return []
+        return [str(value) for value in payload if isinstance(value, str) and value]
+    separator = ";" if ";" in raw_value else ","
+    values = [value.strip() for value in raw_value.split(separator)]
     return [value for value in values if value]
 
 
@@ -110,3 +120,19 @@ def resolve_ocr_image_detail(field_key: str | None = None) -> str:
 
 def eval_benchmark_concurrency() -> int:
     return read_positive_int("EVAL_BENCHMARK_CONCURRENCY", 1)
+
+
+def backlabel_max_concurrent_tasks() -> int:
+    return read_positive_int("BACKLABEL_MAX_CONCURRENT_TASKS", 2)
+
+
+def backlabel_max_pending_tasks() -> int:
+    return read_positive_int("BACKLABEL_MAX_PENDING_TASKS", 16)
+
+
+def backlabel_max_upload_bytes() -> int:
+    return read_positive_int("BACKLABEL_MAX_UPLOAD_BYTES", 104_857_600)
+
+
+def backlabel_layout_evidence_max_bytes() -> int:
+    return read_positive_int("BACKLABEL_LAYOUT_EVIDENCE_MAX_BYTES", 16_777_216)

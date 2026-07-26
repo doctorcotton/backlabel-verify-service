@@ -3,13 +3,18 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Response, UploadFile
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from backlabel_verify_service.application.models import TaskKind, VerificationTask
 from backlabel_verify_service.application.pipeline_registry import PipelineNotSupportedError
 from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.bootstrap.service_builder import build_default_service
 from backlabel_verify_service.application.use_cases import ExpectedFieldsNotFoundError
+from backlabel_verify_service.application.ports import JobQueueSaturatedError
+from backlabel_verify_service.data.agent_env_config import (
+    backlabel_layout_evidence_max_bytes,
+    backlabel_max_upload_bytes,
+)
 from backlabel_verify_service.domain.models import ComparisonRule, ExpectedFieldInput, PipelineProfile
 from backlabel_verify_service.presentation.schemas import (
     ArtifactReferencePayload,
@@ -17,6 +22,7 @@ from backlabel_verify_service.presentation.schemas import (
     VerificationErrorPayload,
     VerificationEvidencePayload,
 )
+from backlabel_verify_service.presentation.report import build_structured_report, render_task_report_html
 
 
 def create_api_router(service: VerificationApplicationService) -> APIRouter:
@@ -49,6 +55,34 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         response.headers["X-Trace-Id"] = task.trace_id
         return serialize_task(task)
 
+    @router.get("/tasks/{task_id}/report")
+    async def get_task_report(task_id: str, response: Response) -> dict[str, object]:
+        """返回稳定的报告合同，供前端或离线导出器复用。"""
+
+        task = await service.get_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        response.headers["X-Trace-Id"] = task.trace_id
+        payload = serialize_task(task)
+        payload["artifacts"] = _serialize_artifacts(task.artifacts)
+        return build_structured_report(payload)
+
+    @router.get("/tasks/{task_id}/report.html", response_class=HTMLResponse)
+    async def get_task_report_html(task_id: str, response: Response) -> HTMLResponse:
+        """返回单文件 HTML；页面只展示执行结果，不会再次调用模型 API。"""
+
+        task = await service.get_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        response.headers["X-Trace-Id"] = task.trace_id
+        payload = serialize_task(task)
+        payload["artifacts"] = _serialize_artifacts(task.artifacts)
+        report_html = render_task_report_html(payload, artifacts=payload["artifacts"])
+        return HTMLResponse(
+            content=report_html,
+            headers={"X-Trace-Id": task.trace_id, "Cache-Control": "no-store"},
+        )
+
     @router.get("/tasks/{task_id}/artifacts")
     async def get_artifacts(task_id: str, response: Response) -> dict[str, object]:
         task = await service.get_task(task_id)
@@ -56,19 +90,28 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
             raise HTTPException(status_code=404, detail="任务不存在")
         response.headers["X-Trace-Id"] = task.trace_id
         artifacts = await service.list_artifacts(task_id)
-        return {
-            "items": [
-                {
-                    "artifactId": artifact.artifact_id,
-                    "stageName": artifact.stage_name,
-                    "providerName": artifact.provider_name,
-                    "contentType": artifact.content_type,
-                    "storageUri": artifact.storage_uri,
-                    "summary": artifact.summary,
-                }
-                for artifact in artifacts
-            ]
-        }
+        return {"items": _serialize_artifacts(artifacts)}
+
+    @router.get("/tasks/{task_id}/artifacts/{artifact_id}/content")
+    async def get_artifact_content(task_id: str, artifact_id: str) -> Response:
+        """提供同任务内 artifact 的只读内容，供报告画布加载原图与布局合同。"""
+
+        task = await service.get_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        result = await service.get_artifact_content(task_id, artifact_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="任务产物不存在")
+        artifact, content = result
+        return Response(
+            content=content,
+            media_type=artifact.content_type,
+            headers={
+                "X-Trace-Id": task.trace_id,
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @router.post("/benchmarks/verify")
     async def benchmark_verify(
@@ -82,7 +125,7 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         try:
             benchmark_result = await service.run_verification_benchmark(
                 filename=file.filename or "uploaded-file",
-                file_bytes=await file.read(),
+                file_bytes=await _read_upload_limited(file, max_bytes=backlabel_max_upload_bytes()),
                 content_type=file.content_type,
                 document_id=documentId,
                 template_id=templateId,
@@ -108,18 +151,25 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
     @router.post("/verifications", status_code=202)
     async def submit_verification_task(
         file: UploadFile = File(...),
-        expectedFields: str = Form(...),
+        layoutEvidence: UploadFile | None = File(default=None),
+        expectedFields: str | None = Form(default=None),
+        expectedFullText: str | None = Form(default=None),
         documentId: str | None = Form(default=None),
         templateId: str | None = Form(default=None),
         debug: bool = Form(default=False),
     ) -> JSONResponse:
         del templateId
         _ensure_formal_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
+        parsed_expected_fields = _parse_expected_fields(expectedFields) if expectedFields else []
+        if not parsed_expected_fields and not (expectedFullText or "").strip():
+            raise HTTPException(status_code=400, detail="expectedFields 和 expectedFullText 不能同时为空")
         task = await service.submit_verification_task(
             filename=file.filename or "uploaded-file",
-            file_bytes=await file.read(),
+            file_bytes=await _read_upload_limited(file, max_bytes=backlabel_max_upload_bytes()),
             content_type=file.content_type,
-            expected_fields=_parse_expected_fields(expectedFields),
+            expected_fields=parsed_expected_fields,
+            expected_full_text=(expectedFullText or "").strip() or None,
+            layout_evidence_bytes=await _read_layout_evidence(layoutEvidence),
             document_id=documentId,
             template_id=None,
             debug=debug,
@@ -140,7 +190,7 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         _ensure_formal_verification_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
         task = await service.submit_agent_block_verification_task(
             filename=file.filename or "uploaded-file",
-            file_bytes=await file.read(),
+            file_bytes=await _read_upload_limited(file, max_bytes=backlabel_max_upload_bytes()),
             content_type=file.content_type,
             expected_fields=_parse_expected_fields(
                 expectedFields,
@@ -165,7 +215,7 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
         _ensure_consensus_upload_supported(filename=file.filename or "uploaded-file", content_type=file.content_type)
         task = await service.submit_consensus_transcription_task(
             filename=file.filename or "uploaded-file",
-            file_bytes=await file.read(),
+            file_bytes=await _read_upload_limited(file, max_bytes=backlabel_max_upload_bytes()),
             content_type=file.content_type,
             document_id=documentId,
             template_id=templateId,
@@ -183,6 +233,14 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
 def create_app(service: VerificationApplicationService | None = None) -> FastAPI:
     resolved_service = service or build_default_service()
     app = FastAPI(title="Backlabel Verify Service")
+
+    @app.exception_handler(JobQueueSaturatedError)
+    async def task_queue_saturated_handler(_request, _error) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "任务队列已满，请稍后重试", "code": "task_queue_saturated"},
+            headers={"Retry-After": "5"},
+        )
 
     @app.get("/metrics")
     async def metrics() -> PlainTextResponse:
@@ -275,6 +333,22 @@ def serialize_task(task: VerificationTask) -> dict[str, object]:
             ],
         }
     return payload
+
+
+def _serialize_artifacts(artifacts) -> list[dict[str, object]]:
+    """统一 artifact 序列化，避免任务详情与报告页面出现两套字段。"""
+
+    return [
+        {
+            "artifactId": artifact.artifact_id,
+            "stageName": artifact.stage_name,
+            "providerName": artifact.provider_name,
+            "contentType": artifact.content_type,
+            "storageUri": artifact.storage_uri,
+            "summary": artifact.summary,
+        }
+        for artifact in artifacts
+    ]
 
 
 def _serialize_benchmark_result(result) -> dict[str, object]:
@@ -387,12 +461,12 @@ def _ensure_agent_verification_upload_supported(*, filename: str, content_type: 
 
 def _ensure_formal_verification_upload_supported(*, filename: str, content_type: str | None) -> None:
     normalized_content_type = (content_type or "").split(";", 1)[0].strip().lower()
-    if normalized_content_type in {"image/png", "image/jpeg", "image/jpg", "image/svg+xml"}:
+    if normalized_content_type in {"image/png", "image/jpeg", "image/jpg"}:
         return
     lower_filename = filename.lower()
-    if lower_filename.endswith(".png") or lower_filename.endswith(".jpg") or lower_filename.endswith(".jpeg") or lower_filename.endswith(".svg"):
+    if lower_filename.endswith(".png") or lower_filename.endswith(".jpg") or lower_filename.endswith(".jpeg"):
         return
-    raise HTTPException(status_code=400, detail="正式核对入口当前仅支持 PNG/JPG/SVG，PDF 请改走单独方案")
+    raise HTTPException(status_code=400, detail="正式核对入口当前仅支持 Adobe 导出的 PNG/JPG 单页大图，SVG/PDF 请改走单独方案")
 
 
 def _raise_formal_verification_only(endpoint_label: str) -> None:
@@ -453,7 +527,7 @@ def _serialize_transcription(task: VerificationTask) -> dict[str, object] | None
 def _serialize_verification(task: VerificationTask) -> dict[str, object] | None:
     if task.verification is None:
         return None
-    return {
+    payload = {
         "status": task.verification.status.value,
         "summary": {
             "checkedFieldCount": task.verification.summary.checked_field_count,
@@ -496,6 +570,133 @@ def _serialize_verification(task: VerificationTask) -> dict[str, object] | None:
             }
             for item in task.verification.items
         ],
+    }
+    if task.verification.full_document is not None:
+        payload["fullDocument"] = {
+            "expectedText": task.verification.full_document.expected_text,
+            "actualText": task.verification.full_document.actual_text,
+            "status": task.verification.full_document.status.value,
+            "matchedRule": task.verification.full_document.matched_rule,
+            "decisionReason": task.verification.full_document.decision_reason,
+            "autoPassEligible": task.verification.full_document.auto_pass_eligible,
+            "mismatchLocation": _serialize_mismatch_location(task.verification.full_document.mismatch_location),
+            "overlaySummary": (
+                {
+                    "textBlockCount": task.verification.full_document.overlay_summary.text_block_count,
+                    "suspiciousBlockCount": task.verification.full_document.overlay_summary.suspicious_block_count,
+                    "suspiciousCharCount": task.verification.full_document.overlay_summary.suspicious_char_count,
+                    "lowConfidenceBlockCount": task.verification.full_document.overlay_summary.low_confidence_block_count,
+                }
+                if task.verification.full_document.overlay_summary is not None
+                else None
+            ),
+            "reviewItems": [
+                {
+                    "blockId": item.block_id,
+                    "reason": item.reason,
+                    "recognizedText": item.recognized_text,
+                    "confidence": item.confidence,
+                    "boundingBox": (
+                        {
+                            "left": item.bounding_box.left,
+                            "top": item.bounding_box.top,
+                            "width": item.bounding_box.width,
+                            "height": item.bounding_box.height,
+                        }
+                        if item.bounding_box is not None
+                        else None
+                    ),
+                }
+                for item in task.verification.full_document.review_items
+            ],
+        }
+    if task.verification.visual_evidence is not None:
+        payload["visualEvidence"] = {
+            "evidenceLevel": task.verification.visual_evidence.evidence_level.value,
+            "evidenceSource": task.verification.visual_evidence.evidence_source,
+            "verifierVersion": task.verification.visual_evidence.verifier_version,
+            "visualProfileVersion": task.verification.visual_evidence.visual_profile_version,
+            "referenceImageVerified": task.verification.visual_evidence.reference_image_verified,
+            "dictionaryVersion": task.verification.visual_evidence.dictionary_version,
+            "dictionaryDigest": task.verification.visual_evidence.dictionary_digest,
+            "unknownGlyphCount": task.verification.visual_evidence.unknown_glyph_count,
+            "ambiguousGlyphCount": task.verification.visual_evidence.ambiguous_glyph_count,
+            "layoutEvidenceError": task.verification.visual_evidence.layout_evidence_error,
+            "fields": [
+                {
+                    "fieldKey": item.field_key,
+                    "status": item.status.value,
+                    "evidenceLevel": item.evidence_level.value,
+                    "decisionReason": item.decision_reason,
+                    "boundingBox": _serialize_bounding_box(item.bounding_box),
+                    "characters": [
+                        {
+                            "expectedChar": character.expected_char,
+                            "observedChar": character.observed_char,
+                            "charIndex": character.char_index,
+                            "boundingBox": _serialize_bounding_box(character.bounding_box),
+                            "candidates": character.candidates,
+                            "outlineUnitId": character.outline_unit_id,
+                            "fingerprint": character.fingerprint,
+                            "status": character.status.value,
+                            "decisionReason": character.decision_reason,
+                        }
+                        for character in item.characters
+                    ],
+                }
+                for item in task.verification.visual_evidence.fields
+            ],
+        }
+        payload["evidenceLevel"] = task.verification.visual_evidence.evidence_level.value
+        payload["visualComparison"] = payload["visualEvidence"]
+    payload["semanticComparison"] = {
+        "fields": payload["items"],
+        "fullDocument": payload.get("fullDocument"),
+    }
+    overlay = next((item for item in task.artifacts if item.stage_name == "verification_overlay_image"), None)
+    if overlay is not None:
+        payload["overlay"] = {
+            "artifactId": overlay.artifact_id,
+            "contentType": overlay.content_type,
+            "storageUri": overlay.storage_uri,
+        }
+    return payload
+
+
+async def _read_layout_evidence(upload: UploadFile | None) -> bytes | None:
+    if upload is None:
+        return None
+    if upload.content_type not in {None, "application/json", "text/json"}:
+        raise HTTPException(status_code=400, detail="layoutEvidence 必须是 JSON 文件")
+    payload = await _read_upload_limited(upload, max_bytes=backlabel_layout_evidence_max_bytes())
+    if not payload:
+        raise HTTPException(status_code=400, detail="layoutEvidence 不能为空")
+    return payload
+
+
+async def _read_upload_limited(upload: UploadFile, *, max_bytes: int) -> bytes:
+    """分块读取并在越界点立刻拒绝，避免无界 read() 放大内存。"""
+
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(min(1024 * 1024, max_bytes - total + 1))
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail=f"上传文件超过 {max_bytes} 字节限制")
+        chunks.append(chunk)
+
+
+def _serialize_bounding_box(bounding_box) -> dict[str, float] | None:
+    if bounding_box is None:
+        return None
+    return {
+        "left": bounding_box.left,
+        "top": bounding_box.top,
+        "width": bounding_box.width,
+        "height": bounding_box.height,
     }
 
 

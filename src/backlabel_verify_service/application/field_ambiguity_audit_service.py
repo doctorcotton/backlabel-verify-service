@@ -5,11 +5,11 @@ from time import perf_counter
 
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
+    GlyphWindowReliability,
     ProviderRegionOcrResult,
     TokenLogprob,
 )
 from backlabel_verify_service.application.ports import GlyphPixelRefiner, GlyphWindowLocalizer
-from backlabel_verify_service.domain.verification import normalize_text
 
 
 class FieldAmbiguityAuditService:
@@ -25,7 +25,9 @@ class FieldAmbiguityAuditService:
     ) -> None:
         self._glyph_window_localizer = glyph_window_localizer
         self._margin_threshold = margin_threshold if margin_threshold is not None else 0.2
-        self._confusion_sets = confusion_sets or ["0O", "o0", "1Il", "5S", "2Z", "8B"]
+        self._confusion_sets = confusion_sets or [
+            "0O", "o0", "1Il", "5S", "2Z", "8B", "己已巳", "未末", "口囗", "，,", "：:", "；;", "（）()",
+        ]
         self._padding_px = padding_px if padding_px is not None else 16
         self._max_calls_per_field = max_calls_per_field if max_calls_per_field is not None else 6
         self._enabled = True if enabled is None else enabled
@@ -45,6 +47,11 @@ class FieldAmbiguityAuditService:
         image_mime_type: str,
         trace_id: str,
         refiner: GlyphPixelRefiner | None,
+        provider_tier: str = "unknown",
+        circuit_state: str = "unavailable",
+        provider_inflight: int = 0,
+        provider_wait_timeout_count: int = 0,
+        provider_wait_ms: float = 0.0,
     ) -> tuple[ProviderRegionOcrResult, list[dict[str, object]]]:
         metric_payloads: list[dict[str, object]] = []
         scan_started_at = perf_counter()
@@ -71,6 +78,11 @@ class FieldAmbiguityAuditService:
             normalized_text=normalized_text,
             raw_text=text,
             audit_flags=flags,
+            provider_tier=provider_tier,
+            circuit_state=circuit_state,
+            provider_inflight=provider_inflight,
+            provider_wait_timeout_count=provider_wait_timeout_count,
+            provider_wait_ms=provider_wait_ms,
         )
         if not flags or refiner is None:
             if flags and refiner is None:
@@ -97,12 +109,11 @@ class FieldAmbiguityAuditService:
             )
         )
         windows_by_index = {window.char_index: window for window in glyph_windows}
-        audited_chars = list(text)
         pixel_refine_events: list[dict[str, object]] = []
         unresolved_ambiguities: list[str] = []
         for round_index, flag in enumerate(flags, start=1):
             char_index = int(flag["charIndex"])
-            original_char = audited_chars[char_index]
+            original_char = text[char_index]
             if round_index > self._max_calls_per_field:
                 pixel_refine_events.append(
                     self._build_event(
@@ -113,6 +124,7 @@ class FieldAmbiguityAuditService:
                         rationale="budget_exhausted",
                         action="skipped_budget",
                         segmentation_mode="budget_skip",
+                        reliability=GlyphWindowReliability.UNRESOLVED,
                     )
                 )
                 unresolved_ambiguities.append(self._format_unresolved_item(flag))
@@ -128,6 +140,7 @@ class FieldAmbiguityAuditService:
                         rationale="glyph_window_missing",
                         action="localize_miss",
                         segmentation_mode="localize_miss",
+                        reliability=GlyphWindowReliability.UNRESOLVED,
                     )
                 )
                 unresolved_ambiguities.append(self._format_unresolved_item(flag))
@@ -158,10 +171,9 @@ class FieldAmbiguityAuditService:
                 and refine_result.confidence > float(flag["margin"])
             ):
                 resolved_char = refine_result.resolved_char
-                audited_chars[char_index] = refine_result.resolved_char
-                event_action = "confirmed" if refine_result.resolved_char == original_char else "corrected"
-            else:
-                unresolved_ambiguities.append(self._format_unresolved_item(flag))
+                # 单次模型判断只能给建议，不能覆盖最终识别文本。
+                event_action = "suggested"
+            unresolved_ambiguities.append(self._format_unresolved_item(flag))
             pixel_refine_events.append(
                 self._build_event(
                     flag=flag,
@@ -171,24 +183,28 @@ class FieldAmbiguityAuditService:
                     rationale=refine_result.rationale,
                     action=event_action,
                     segmentation_mode=glyph_window.segmentation_mode,
+                    reliability=glyph_window.reliability,
                 )
             )
         return self._replace_result(
             base_result,
-            text="".join(audited_chars),
-            normalized_text=normalize_text("".join(audited_chars)),
             pixel_refine_events=pixel_refine_events,
             unresolved_ambiguities=unresolved_ambiguities,
         ), metric_payloads
 
     def _collect_flags(self, *, text: str, token_logprobs: list[TokenLogprob]) -> list[dict[str, object]]:
-        if not text.strip() or not token_logprobs or not self._is_ascii_dominant(text):
+        if not text.strip() or not token_logprobs:
             return []
         flags_by_index: dict[int, dict[str, object]] = {}
         for group in self._confusion_sets:
             direct_candidates = self._collect_direct_candidates(token_logprobs=token_logprobs, group=group)
             self._assign_direct_candidates(text=text, group=group, candidates=direct_candidates, flags_by_index=flags_by_index)
-            if not direct_candidates and self._should_mark_ascii_run(token_logprobs=token_logprobs, group=group):
+            if (
+                not direct_candidates
+                and group.isascii()
+                and self._is_ascii_dominant(text)
+                and self._should_mark_ascii_run(token_logprobs=token_logprobs, group=group)
+            ):
                 self._mark_ascii_run(text=text, group=group, flags_by_index=flags_by_index)
         return [flags_by_index[index] for index in sorted(flags_by_index)]
 
@@ -356,6 +372,7 @@ class FieldAmbiguityAuditService:
         rationale: str,
         action: str,
         segmentation_mode: str,
+        reliability: GlyphWindowReliability,
     ) -> dict[str, object]:
         return {
             "charIndex": int(flag["charIndex"]),
@@ -370,6 +387,8 @@ class FieldAmbiguityAuditService:
             "flagType": flag["flagType"],
             "topCandidates": list(flag.get("topCandidates") or []),
             "segmentationMode": segmentation_mode,
+            "localizationReliability": reliability.value,
+            "suggestedChar": resolved_char if action == "suggested" else None,
         }
 
     def _format_unresolved_item(self, flag: dict[str, object]) -> str:
@@ -397,6 +416,11 @@ class FieldAmbiguityAuditService:
             unresolved_ambiguities=result.unresolved_ambiguities
             if unresolved_ambiguities is None
             else unresolved_ambiguities,
+            provider_tier=result.provider_tier,
+            circuit_state=result.circuit_state,
+            provider_inflight=result.provider_inflight,
+            provider_wait_timeout_count=result.provider_wait_timeout_count,
+            provider_wait_ms=result.provider_wait_ms,
         )
 
     def _metric_payload(

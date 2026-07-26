@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import hashlib
 import os
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,9 @@ class OpenAiCompatibleVisionModelClient:
         image_input_mode: str | None = None,
         image_url_base: str | None = None,
         image_url_directory: str | None = None,
+        max_image_side: int | None = None,
+        supports_image_detail: bool = True,
+        structured_output_mode: str = "json_schema",
     ) -> None:
         self.provider_name = provider_name or self.provider_name
         # 显式传入空串时，说明上层要阻断对 OPENAI_* 环境变量的回退。
@@ -57,7 +61,9 @@ class OpenAiCompatibleVisionModelClient:
         self._max_output_tokens = (
             max_output_tokens if max_output_tokens is not None else agent_ocr_max_output_tokens()
         )
-        self._ocr_crop_max_side = agent_ocr_crop_max_side()
+        self._ocr_crop_max_side = float(max_image_side) if max_image_side is not None else agent_ocr_crop_max_side()
+        self._supports_image_detail = supports_image_detail
+        self._structured_output_mode = structured_output_mode
         self._api_mode = api_mode or os.getenv("OPENAI_API_MODE") or "responses"
         self._image_input_mode = image_input_mode or os.getenv("OPENAI_IMAGE_INPUT_MODE") or "data_url"
         self._image_url_base = (image_url_base or os.getenv("OPENAI_IMAGE_URL_BASE") or "").rstrip("/")
@@ -181,15 +187,18 @@ class OpenAiCompatibleVisionModelClient:
                     ],
                 },
             ],
-            "text": {
+        }
+        if self._structured_output_mode == "json_schema":
+            payload["text"] = {
                 "format": {
                     "type": "json_schema",
                     "name": request.json_schema_name,
                     "schema": request.json_schema,
                     "strict": True,
                 }
-            },
-        }
+            }
+        elif self._structured_output_mode == "json_object":
+            payload["text"] = {"format": {"type": "json_object"}}
         if self._max_output_tokens is not None:
             payload["max_output_tokens"] = self._max_output_tokens
         return payload
@@ -230,16 +239,19 @@ class OpenAiCompatibleVisionModelClient:
                     ],
                 },
             ],
-            "response_format": {
+            "temperature": 0,
+        }
+        if self._structured_output_mode == "json_schema":
+            payload["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
                     "name": request.json_schema_name,
                     "schema": request.json_schema,
                     "strict": True,
                 },
-            },
-            "temperature": 0,
-        }
+            }
+        elif self._structured_output_mode == "json_object":
+            payload["response_format"] = {"type": "json_object"}
         if self._max_output_tokens is not None:
             payload["max_tokens"] = self._max_output_tokens
         if enable_logprobs:
@@ -255,17 +267,17 @@ class OpenAiCompatibleVisionModelClient:
         detail: str = "original",
     ) -> dict[str, str]:
         if self._image_input_mode == "url":
-            return {
-                "image_url": self._persist_image_and_build_url(image_bytes),
-                "detail": detail,
-            }
+            payload = {"image_url": self._persist_image_and_build_url(image_bytes)}
+            if self._supports_image_detail:
+                payload["detail"] = detail
+            return payload
         if self._image_input_mode != "data_url":
             raise RuntimeError(f"不支持的图片输入模式: {self._image_input_mode}")
         encoded = base64.b64encode(image_bytes).decode("ascii")
-        return {
-            "image_url": f"data:{image_mime_type};base64,{encoded}",
-            "detail": detail,
-        }
+        payload = {"image_url": f"data:{image_mime_type};base64,{encoded}"}
+        if self._supports_image_detail:
+            payload["detail"] = detail
+        return payload
 
     def _persist_image_and_build_url(self, image_bytes: bytes) -> str:
         if not self._image_url_base:
@@ -424,13 +436,14 @@ class OpenAiCompatibleVisionModelClient:
         if not self.provider_name.startswith("vllm"):
             return
         logger.info(
-            "vllm_output provider=%s model=%s endpoint=%s status_code=%s request_id=%s output_text=%s",
+            "vllm_output provider=%s model=%s endpoint=%s status_code=%s request_id=%s output_length=%s output_sha256=%s",
             self.provider_name,
             self._model,
             endpoint,
             status_code,
             request_id or "",
-            output_text,
+            len(output_text),
+            hashlib.sha256(output_text.encode("utf-8")).hexdigest(),
         )
 
     @property

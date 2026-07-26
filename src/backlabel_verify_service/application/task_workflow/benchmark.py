@@ -148,6 +148,7 @@ class BenchmarkWorkflow:
                 content_type=content_type,
                 source_file_bytes=file_bytes,
                 expected_fields=expected_fields,
+                expected_full_text=None,
                 document_id=document_id,
                 debug=debug,
                 trace_id=f"benchmark_trace_{uuid4().hex}",

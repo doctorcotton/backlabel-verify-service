@@ -12,6 +12,7 @@ from backlabel_verify_service.application.models import (
 )
 from backlabel_verify_service.application.pipeline_registry import StageArtifact, StageMetric
 from backlabel_verify_service.application.ports import (
+    DocumentFieldCaptureRuntime,
     FieldWorkflowRuntime,
     PromptRegistry,
     SourceDocumentPreprocessError,
@@ -62,10 +63,12 @@ class AgentOrchestratorUseCase:
         *,
         source_document_preprocessor: SourceDocumentPreprocessor,
         prompt_registry: PromptRegistry,
+        document_field_capture_runtime: DocumentFieldCaptureRuntime,
         field_workflow_runtime: FieldWorkflowRuntime,
     ) -> None:
         self._source_document_preprocessor = source_document_preprocessor
         self._prompt_registry = prompt_registry
+        self._document_field_capture_runtime = document_field_capture_runtime
         self._field_workflow_runtime = field_workflow_runtime
 
     @traceable_stage("agent_field_execute", run_type="chain")
@@ -121,7 +124,7 @@ class AgentOrchestratorUseCase:
 
         prompt_manifest_started_at = perf_counter()
         prompt_manifest = self._prompt_registry.build_manifest(
-            ["agent_manager", "field_locator", "field_referee", "provider_region_ocr", "pixel_glyph_refine"]
+            ["document_field_capture", "field_referee", "provider_region_ocr", "pixel_glyph_refine"]
         )
         stage_artifacts.append(
             StageArtifact(
@@ -181,12 +184,25 @@ class AgentOrchestratorUseCase:
             )
         )
 
+        document_capture_result = await self._document_field_capture_runtime.prepare_document(
+            field_plans=field_plans,
+            image_bytes=prepared_source.file_bytes,
+            image_mime_type=prepared_source.content_type,
+            trace_id=trace_id,
+            debug=debug,
+        )
+        stage_artifacts.extend(
+            self._build_document_capture_artifacts(
+                bundle=document_capture_result,
+                debug=debug,
+            )
+        )
+        stage_metrics.extend(self._build_stage_metrics(document_capture_result.stage_metric_payloads))
+
         field_executions: list[FieldAgentExecution] = []
-        for field_plan in field_plans:
+        for field_capture in document_capture_result.prepared_fields:
             execution = await self._field_workflow_runtime.run_field(
-                field_plan=field_plan,
-                image_bytes=prepared_source.file_bytes,
-                image_mime_type=prepared_source.content_type,
+                field_capture=field_capture,
                 trace_id=trace_id,
                 debug=debug,
             )
@@ -247,6 +263,60 @@ class AgentOrchestratorUseCase:
             stage_metrics=stage_metrics,
             provider_events=provider_events,
         )
+
+    def _build_document_capture_artifacts(
+        self,
+        *,
+        bundle,
+        debug: bool,
+    ) -> list[StageArtifact]:
+        artifacts: list[StageArtifact] = []
+        artifacts.append(
+            StageArtifact(
+                stage_name="document_field_capture_plan",
+                provider_name="document-field-capture-planner",
+                content_type="application/json",
+                content=json.dumps(
+                    {
+                        "fields": [
+                            {
+                                "fieldKey": field.field_key,
+                                "candidates": [
+                                    {
+                                        "candidateId": candidate.candidate_id,
+                                        "score": candidate.score,
+                                        "rationale": candidate.rationale,
+                                        "bbox": {
+                                            "left": candidate.bounding_box.left,
+                                            "top": candidate.bounding_box.top,
+                                            "width": candidate.bounding_box.width,
+                                            "height": candidate.bounding_box.height,
+                                        },
+                                    }
+                                    for candidate in field.candidates
+                                ],
+                            }
+                            for field in bundle.plan.fields
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                always_include=True,
+                summary={"fieldCount": len(bundle.plan.fields)},
+            )
+        )
+        if bundle.capture_sheet_png is not None:
+            artifacts.append(
+                StageArtifact(
+                    stage_name="document_field_capture_sheet",
+                    provider_name="document-field-capture-planner",
+                    content_type="image/png",
+                    content=bundle.capture_sheet_png,
+                    always_include=debug,
+                    summary={"fieldCount": len(bundle.plan.fields)},
+                )
+            )
+        return artifacts
 
     def _build_field_stage_artifacts(
         self,

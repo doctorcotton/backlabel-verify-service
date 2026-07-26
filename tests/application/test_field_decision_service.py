@@ -236,7 +236,7 @@ async def test_field_decision_skips_referee_when_providers_agree_on_raw_text(fie
     assert outcome.decision_reason == "provider_consensus_selected:2:0.95"
 
 
-async def test_field_decision_marks_pixel_audit_corrected_when_audited_text_wins(field_plan: AgentFieldPlan) -> None:
+async def test_field_decision_does_not_grant_special_weight_to_legacy_corrected_event(field_plan: AgentFieldPlan) -> None:
     service = FieldDecisionService()
 
     outcome = await service.decide(
@@ -271,7 +271,7 @@ async def test_field_decision_marks_pixel_audit_corrected_when_audited_text_wins
     assert outcome.recognized_text == "COOL"
     assert outcome.raw_recognized_text == "C00L"
     assert outcome.audit_applied is True
-    assert outcome.decision_reason == "pixel_audit_corrected:2:0.95"
+    assert outcome.decision_reason == "provider_consensus_selected:2:0.95"
 
 
 async def test_field_decision_marks_pixel_audit_unresolved_when_audit_did_not_resolve(field_plan: AgentFieldPlan) -> None:
@@ -308,7 +308,29 @@ async def test_field_decision_marks_pixel_audit_unresolved_when_audit_did_not_re
     )
 
     assert outcome.recognized_text == "C00L"
-    assert outcome.decision_reason == "pixel_audit_unresolved_fallback:2:0.95"
+    assert outcome.decision_reason == "provider_consensus_selected:1:0.93"
+
+
+async def test_field_decision_keeps_best_raw_text_when_all_candidates_unresolved(field_plan: AgentFieldPlan) -> None:
+    service = FieldDecisionService()
+    unresolved = ProviderRegionOcrResult(
+        provider_name="vllm_a",
+        text="C00L",
+        confidence=0.95,
+        rationale="ocr",
+        normalized_text="c00l",
+        raw_text="C00L",
+        unresolved_ambiguities=["0O@1"],
+    )
+
+    outcome = await service.decide(
+        field_plan=field_plan,
+        candidate_matrices=[_matrix(provider_results=[unresolved])],
+        trace_id="trace-test",
+    )
+
+    assert outcome.recognized_text == "C00L"
+    assert outcome.decision_reason == "all_provider_candidates_unresolved"
 
 
 async def test_field_decision_falls_back_when_referee_raises(field_plan: AgentFieldPlan) -> None:

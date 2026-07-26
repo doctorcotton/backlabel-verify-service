@@ -37,3 +37,11 @@ class InMemoryArtifactContentStore:
 
     async def get_bytes(self, storage_key: str) -> bytes | None:
         return self._contents.get(storage_key)
+
+    async def get_bytes_by_uri(self, storage_uri: str) -> bytes | None:
+        """通过 artifact 对外 URI 读取内容，避免 presentation 层猜存储 key。"""
+
+        prefix = "memory://artifacts/"
+        if not storage_uri.startswith(prefix):
+            return None
+        return await self.get_bytes(storage_uri.removeprefix(prefix))

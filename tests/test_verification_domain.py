@@ -1,7 +1,21 @@
 import backlabel_verify_service.domain.models as domain_models
 import backlabel_verify_service.domain.verification as verification
-from backlabel_verify_service.domain.models import BoundingBox, CanonicalExtractionItem, ComparisonRule, ExpectedField, PipelineProfile
-from backlabel_verify_service.domain.verification import compare_extractions, normalize_text
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    CanonicalExtractionItem,
+    ComparisonRule,
+    ExpectedField,
+    FieldVerificationResult,
+    PipelineProfile,
+    VerificationResult,
+    VerificationStatus,
+    VerificationSummary,
+    VisualEvidenceLevel,
+    VisualEvidenceStatus,
+    VisualFieldEvidence,
+    VisualVerificationResult,
+)
+from backlabel_verify_service.domain.verification import apply_deterministic_visual_gate, compare_extractions, normalize_text
 
 
 def test_compare_extractions_returns_pass_for_exact_match() -> None:
@@ -32,6 +46,74 @@ def test_compare_extractions_returns_pass_for_exact_match() -> None:
     assert report.items[0].matched_rule == "exact_match"
     assert report.items[0].recognized_text == "饮用水，白砂糖"
     assert report.items[0].mismatch_location is None
+
+
+def test_deterministic_gate_requires_semantic_exact_and_outline_match() -> None:
+    result = VerificationResult(
+        status=VerificationStatus.PASS,
+        summary=VerificationSummary(checked_field_count=1, pass_count=1, fail_count=0, review_count=0),
+        items=[
+            FieldVerificationResult(
+                field_key="code",
+                expected_text="A0",
+                actual_text="A0",
+                status=VerificationStatus.PASS,
+                matched_rule="verbatim_match",
+                decision_reason="exact_text_matched",
+            )
+        ],
+    )
+    visual = VisualVerificationResult(
+        evidence_level=VisualEvidenceLevel.PROFILE_ASSISTED,
+        fields=[
+            VisualFieldEvidence(
+                field_key="code",
+                status=VisualEvidenceStatus.MATCH_EVIDENCE,
+                evidence_level=VisualEvidenceLevel.PROFILE_ASSISTED,
+                decision_reason="all_outline_glyphs_match_expected_text",
+                bounding_box=None,
+            )
+        ],
+    )
+
+    apply_deterministic_visual_gate(result, visual_evidence=visual)
+
+    assert result.status == "PASS"
+    assert result.items[0].decision_reason == "semantic_exact_and_outline_match"
+
+
+def test_deterministic_outline_mismatch_forces_fail_even_when_ocr_matches() -> None:
+    result = VerificationResult(
+        status=VerificationStatus.PASS,
+        summary=VerificationSummary(checked_field_count=1, pass_count=1, fail_count=0, review_count=0),
+        items=[
+            FieldVerificationResult(
+                field_key="code",
+                expected_text="A0",
+                actual_text="A0",
+                status=VerificationStatus.PASS,
+                matched_rule="verbatim_match",
+                decision_reason="exact_text_matched",
+            )
+        ],
+    )
+    visual = VisualVerificationResult(
+        evidence_level=VisualEvidenceLevel.PROFILE_ASSISTED,
+        fields=[
+            VisualFieldEvidence(
+                field_key="code",
+                status=VisualEvidenceStatus.MISMATCH_EVIDENCE,
+                evidence_level=VisualEvidenceLevel.PROFILE_ASSISTED,
+                decision_reason="all_outline_glyphs_known_but_text_differs",
+                bounding_box=None,
+            )
+        ],
+    )
+
+    apply_deterministic_visual_gate(result, visual_evidence=visual)
+
+    assert result.status == "FAIL"
+    assert result.items[0].decision_reason == "deterministic_outline_mismatch"
 
 
 def test_normalize_text_handles_whitespace_and_full_width_punctuation() -> None:

@@ -25,7 +25,10 @@ def test_queue_metric_is_exported() -> None:
     recorder = InMemoryTelemetryRecorder()
 
     recorder.record_task_queued(pipeline_profile="ocr_only", status="queued")
+    recorder.record_task_queue_state(pipeline_profile="ocr_only", queue_depth=3, rejected_count=2)
 
     metrics_text = recorder.render_metrics()
 
     assert 'backlabel_verify_task_queue_total{pipeline_profile="ocr_only",status="queued"} 1.0' in metrics_text
+    assert 'backlabel_verify_task_queue_depth{pipeline_profile="ocr_only"} 3.0' in metrics_text
+    assert 'backlabel_verify_task_queue_rejected{pipeline_profile="ocr_only"} 2.0' in metrics_text

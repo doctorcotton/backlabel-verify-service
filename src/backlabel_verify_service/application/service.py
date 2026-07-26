@@ -5,11 +5,12 @@ from backlabel_verify_service.application.ports import (
     BlockCropper,
     BlockWorkflowRuntime,
     ConsensusBlockSegmenter,
+    DocumentFieldCaptureRuntime,
+    DocumentRegionPlanner,
     ExpectedFieldProvider,
     FieldWorkflowRuntime,
     LosslessRegionCropper,
     OcrProvider,
-    RegionDetector,
     StructuredDocumentParser,
     SourceDocumentPreprocessor,
     TextPostProcessor,
@@ -38,8 +39,9 @@ class VerificationApplicationService:
         consensus_vision_clients: list[VisionModelClient] | None = None,
         consensus_block_segmenter: ConsensusBlockSegmenter | None = None,
         consensus_judge=None,
-        region_detector: RegionDetector | None = None,
+        document_region_planner: DocumentRegionPlanner | None = None,
         lossless_region_cropper: LosslessRegionCropper | None = None,
+        document_field_capture_runtime: DocumentFieldCaptureRuntime | None = None,
         field_workflow_runtime: FieldWorkflowRuntime | None = None,
         block_workflow_runtime: BlockWorkflowRuntime | None = None,
     ) -> "VerificationApplicationService":
@@ -57,8 +59,9 @@ class VerificationApplicationService:
             consensus_vision_clients=consensus_vision_clients,
             consensus_block_segmenter=consensus_block_segmenter,
             consensus_judge=consensus_judge,
-            region_detector=region_detector,
+            document_region_planner=document_region_planner,
             lossless_region_cropper=lossless_region_cropper,
+            document_field_capture_runtime=document_field_capture_runtime,
             field_workflow_runtime=field_workflow_runtime,
             block_workflow_runtime=block_workflow_runtime,
         )
@@ -77,8 +80,9 @@ class VerificationApplicationService:
         consensus_vision_clients: list[VisionModelClient] | None = None,
         consensus_block_segmenter: ConsensusBlockSegmenter | None = None,
         consensus_judge=None,
-        region_detector: RegionDetector | None = None,
+        document_region_planner: DocumentRegionPlanner | None = None,
         lossless_region_cropper: LosslessRegionCropper | None = None,
+        document_field_capture_runtime: DocumentFieldCaptureRuntime | None = None,
         field_workflow_runtime: FieldWorkflowRuntime | None = None,
         block_workflow_runtime: BlockWorkflowRuntime | None = None,
     ) -> "VerificationApplicationService":
@@ -96,8 +100,9 @@ class VerificationApplicationService:
             consensus_vision_clients=consensus_vision_clients,
             consensus_block_segmenter=consensus_block_segmenter,
             consensus_judge=consensus_judge,
-            region_detector=region_detector,
+            document_region_planner=document_region_planner,
             lossless_region_cropper=lossless_region_cropper,
+            document_field_capture_runtime=document_field_capture_runtime,
             field_workflow_runtime=field_workflow_runtime,
             block_workflow_runtime=block_workflow_runtime,
         )
@@ -171,6 +176,8 @@ class VerificationApplicationService:
         file_bytes: bytes,
         content_type: str | None,
         expected_fields: list[ExpectedFieldInput],
+        expected_full_text: str | None,
+        layout_evidence_bytes: bytes | None = None,
         document_id: str | None,
         template_id: str | None,
         debug: bool,
@@ -180,6 +187,8 @@ class VerificationApplicationService:
             file_bytes=file_bytes,
             content_type=content_type,
             expected_fields=expected_fields,
+            expected_full_text=expected_full_text,
+            layout_evidence_bytes=layout_evidence_bytes,
             document_id=document_id,
             template_id=template_id,
             debug=debug,
@@ -250,6 +259,9 @@ class VerificationApplicationService:
 
     async def list_artifacts(self, task_id: str) -> list[ArtifactReference]:
         return await self._use_case.list_artifacts(task_id)
+
+    async def get_artifact_content(self, task_id: str, artifact_id: str):
+        return await self._use_case.get_artifact_content(task_id, artifact_id)
 
     async def run_verification_benchmark(
         self,

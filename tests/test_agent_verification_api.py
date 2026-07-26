@@ -15,6 +15,7 @@ from backlabel_verify_service.application.models import (
 from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.presentation.api import create_app
+from backlabel_verify_service.application.ports import JobQueueSaturatedError
 
 
 class StubBlockWorkflowRuntime:
@@ -170,7 +171,7 @@ async def test_agent_verifications_endpoint_returns_block_verification_payload_a
         task_payload = task_response.json()
         assert task_payload["taskKind"] == "AGENT_BLOCK_VERIFICATION"
         assert task_payload["pipelineProfile"] == "agent_block_vlm"
-        assert task_payload["verification"]["status"] == "FAIL"
+        assert task_payload["verification"]["status"] == "REVIEW"
         assert task_payload["verification"]["items"][0]["matchedRule"] == "verbatim_match"
         assert task_payload["verification"]["items"][0]["actualText"] == "饮用水，白砂唐"
         assert task_payload["verification"]["items"][0]["recognizedText"] == "饮用水，白砂唐"
@@ -192,7 +193,7 @@ async def test_agent_verifications_endpoint_returns_block_verification_payload_a
         assert 'backlabel_verify_provider_duration_ms_count{pipeline_profile="agent_block_vlm",provider_name="block-manager-agent",stage_name="page_layout_plan",status="succeeded"} 1.0' in metrics_response.text
 
 
-async def test_agent_verifications_endpoint_accepts_svg_upload_and_persists_png_artifact() -> None:
+async def test_agent_verifications_endpoint_rejects_svg_upload() -> None:
     transport = ASGITransport(app=create_app(service=_build_service()))
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         response = await client.post(
@@ -208,18 +209,27 @@ async def test_agent_verifications_endpoint_accepts_svg_upload_and_persists_png_
             files={"file": ("label.svg", b"<svg />", "image/svg+xml")},
         )
 
-        assert response.status_code == 202
-        task_id = response.json()["taskId"]
+    assert response.status_code == 400
+    assert response.json()["detail"] == "正式核对入口当前仅支持 Adobe 导出的 PNG/JPG 单页大图，SVG/PDF 请改走单独方案"
 
-        task_response = None
-        for _ in range(20):
-            task_response = await client.get(f"/api/v1/tasks/{task_id}")
-            if task_response.json()["status"] == "SUCCEEDED":
-                break
-            await asyncio.sleep(0.01)
 
-        assert task_response is not None
-        artifacts_response = await client.get(f"/api/v1/tasks/{task_id}/artifacts")
-        stage_names = [item["stageName"] for item in artifacts_response.json()["items"]]
+class _SaturatedService:
+    async def submit_agent_block_verification_task(self, **_kwargs):
+        raise JobQueueSaturatedError("task_queue_saturated")
 
-    assert "svg_to_png" in stage_names
+    def render_metrics(self) -> str:
+        return ""
+
+
+async def test_agent_verifications_endpoint_returns_503_when_queue_is_full() -> None:
+    transport = ASGITransport(app=create_app(service=_SaturatedService()))
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/v1/agent-verifications",
+            data={"expectedFields": '[{"fieldKey":"a","expectedText":"A"}]'},
+            files={"file": ("label.png", b"image", "image/png")},
+        )
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "5"
+    assert response.json()["code"] == "task_queue_saturated"

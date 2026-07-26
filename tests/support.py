@@ -27,9 +27,14 @@ from backlabel_verify_service.application.models import (
     CandidateOcrMatrix,
     ChunkDecisionOutcome,
     ChunkOcrMatrix,
+    DocumentCapturePlan,
+    DocumentCapturePlanField,
+    DocumentFieldCaptureBundle,
     FieldAgentExecution,
     FieldDecisionOutcome,
     LosslessCropResult,
+    PlannedFieldCapture,
+    PreparedFieldCapture,
     PlannedChunk,
     ProviderRegionOcrResult,
     RegionCandidate,
@@ -205,31 +210,71 @@ class StubBlockWorkflowRuntime:
         )
 
 
-class StubFieldWorkflowRuntime:
-    async def run_field(
+class StubDocumentFieldCaptureRuntime:
+    async def prepare_document(
         self,
         *,
-        field_plan: AgentFieldPlan,
+        field_plans: list[AgentFieldPlan],
         image_bytes: bytes,
         image_mime_type: str,
         trace_id: str,
         debug: bool,
-    ) -> FieldAgentExecution:
+    ) -> DocumentFieldCaptureBundle:
         del image_bytes, image_mime_type, trace_id, debug
-        candidate = RegionCandidate(
-            candidate_id="candidate-1",
-            bounding_box=BoundingBox(left=10, top=20, width=120, height=36),
-            score=0.95,
-            rationale="字段正文区域最完整",
+        prepared_fields: list[PreparedFieldCapture] = []
+        plan_fields: list[DocumentCapturePlanField] = []
+        for field_plan in field_plans:
+            candidate = RegionCandidate(
+                candidate_id="candidate-1",
+                bounding_box=BoundingBox(left=10, top=20, width=120, height=36),
+                score=0.95,
+                rationale="字段正文区域最完整",
+            )
+            crop = LosslessCropResult(
+                candidate_id=candidate.candidate_id,
+                image_bytes=b"fixture-crop",
+                image_mime_type="image/png",
+                width=120,
+                height=36,
+                bounding_box=candidate.bounding_box,
+            )
+            prepared_fields.append(
+                PreparedFieldCapture(
+                    field_plan=field_plan,
+                    candidate_attempts=[[candidate]],
+                    planned_captures=[PlannedFieldCapture(candidate=candidate, crop=crop)],
+                )
+            )
+            plan_fields.append(DocumentCapturePlanField(field_key=field_plan.field_key, candidates=[candidate]))
+        return DocumentFieldCaptureBundle(
+            plan=DocumentCapturePlan(fields=plan_fields),
+            prepared_fields=prepared_fields,
+            stage_metric_payloads=[
+                {
+                    "stage_name": "document_field_capture_plan",
+                    "provider_name": "document-field-capture-planner",
+                    "status": "succeeded",
+                    "duration_ms": 1.0,
+                    "block_id": None,
+                    "round_index": None,
+                }
+            ],
+            capture_sheet_png=b"sheet-png",
         )
-        crop = LosslessCropResult(
-            candidate_id=candidate.candidate_id,
-            image_bytes=b"fixture-crop",
-            image_mime_type="image/png",
-            width=120,
-            height=36,
-            bounding_box=candidate.bounding_box,
-        )
+
+
+class StubFieldWorkflowRuntime:
+    async def run_field(
+        self,
+        *,
+        field_capture: PreparedFieldCapture,
+        trace_id: str,
+        debug: bool,
+    ) -> FieldAgentExecution:
+        del trace_id, debug
+        candidate = field_capture.planned_captures[0].candidate
+        crop = field_capture.planned_captures[0].crop
+        assert crop is not None
         provider_results = [
             ProviderRegionOcrResult(
                 provider_name="vllm_a",
@@ -240,11 +285,11 @@ class StubFieldWorkflowRuntime:
             )
         ]
         return FieldAgentExecution(
-            field_plan=field_plan,
-            candidate_attempts=[[candidate]],
+            field_plan=field_capture.field_plan,
+            candidate_attempts=field_capture.candidate_attempts,
             candidate_matrices=[CandidateOcrMatrix(candidate=candidate, crop=crop, provider_results=provider_results)],
             decision=FieldDecisionOutcome(
-                field_key=field_plan.field_key,
+                field_key=field_capture.field_plan.field_key,
                 recognized_text="饮用水，白砂糖",
                 confidence=0.96,
                 decision_reason="provider_consensus_selected:1:0.96",
@@ -256,12 +301,12 @@ class StubFieldWorkflowRuntime:
             manager_notes="fixture-eval",
             stage_metric_payloads=[
                 {
-                    "stage_name": "field_region_candidates",
-                    "provider_name": "field-locator-tool",
+                    "stage_name": "field_provider_matrix",
+                    "provider_name": "vllm_a",
                     "status": "succeeded",
                     "duration_ms": 1.0,
-                    "block_id": field_plan.field_key,
-                    "round_index": 1,
+                    "block_id": field_capture.field_plan.field_key,
+                    "round_index": None,
                 }
             ],
         )
@@ -298,6 +343,7 @@ def build_test_service(
     consensus_vision_clients: list[VisionModelClient] | None = None,
     consensus_block_segmenter=None,
     consensus_judge=None,
+    document_field_capture_runtime=None,
     field_workflow_runtime: FieldWorkflowRuntime | None = None,
     block_workflow_runtime: BlockWorkflowRuntime | None = None,
     enable_agent_field_runtime: bool = False,
@@ -317,6 +363,7 @@ def build_test_service(
         consensus_vision_clients=consensus_vision_clients,
         consensus_block_segmenter=consensus_block_segmenter,
         consensus_judge=consensus_judge,
+        document_field_capture_runtime=document_field_capture_runtime or StubDocumentFieldCaptureRuntime(),
         field_workflow_runtime=field_workflow_runtime,
         block_workflow_runtime=block_workflow_runtime or StubBlockWorkflowRuntime(),
     )

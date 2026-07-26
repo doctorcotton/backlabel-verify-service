@@ -22,6 +22,10 @@ from backlabel_verify_service.domain.models import (
     VerificationReport,
     VerificationStatus,
     VerificationSummary,
+    VisualEvidenceStatus,
+    VisualVerificationResult,
+    FieldVerificationResult,
+    VerificationResult,
 )
 
 
@@ -58,6 +62,66 @@ def build_character_diffs(expected_text: str, actual_text: str) -> list[dict[str
             }
         )
     return diffs
+
+
+def apply_deterministic_visual_gate(
+    verification_result: VerificationResult,
+    *,
+    visual_evidence: VisualVerificationResult,
+    has_unresolved_ambiguity: bool = False,
+) -> VerificationResult:
+    """统一执行最终门禁；语义模型本身永远不能证明视觉一致。"""
+
+    evidence_by_key = {field.field_key: field for field in visual_evidence.fields}
+    gated_items: list[FieldVerificationResult] = []
+    for item in verification_result.items:
+        evidence = evidence_by_key.get(item.field_key)
+        semantic_exact = item.actual_text == item.expected_text
+        if evidence is not None and evidence.status == VisualEvidenceStatus.MISMATCH_EVIDENCE:
+            item.status = VerificationStatus.FAIL
+            item.decision_reason = "deterministic_outline_mismatch"
+        elif (
+            semantic_exact
+            and evidence is not None
+            and evidence.status == VisualEvidenceStatus.MATCH_EVIDENCE
+            and not has_unresolved_ambiguity
+        ):
+            item.status = VerificationStatus.PASS
+            item.decision_reason = "semantic_exact_and_outline_match"
+        else:
+            item.status = VerificationStatus.REVIEW
+            if has_unresolved_ambiguity:
+                item.decision_reason = "provider_ambiguity_unresolved"
+            elif not semantic_exact:
+                item.decision_reason = "semantic_text_not_exact"
+            elif evidence is None:
+                item.decision_reason = "independent_visual_evidence_missing"
+            else:
+                item.decision_reason = evidence.decision_reason
+        gated_items.append(item)
+
+    if verification_result.full_document is not None:
+        verification_result.full_document.status = VerificationStatus.REVIEW
+        verification_result.full_document.auto_pass_eligible = False
+        verification_result.full_document.decision_reason = "full_document_reading_order_unverified"
+
+    pass_count = sum(item.status == VerificationStatus.PASS for item in gated_items)
+    fail_count = sum(item.status == VerificationStatus.FAIL for item in gated_items)
+    review_count = sum(item.status == VerificationStatus.REVIEW for item in gated_items)
+    verification_result.summary = VerificationSummary(
+        checked_field_count=len(gated_items),
+        pass_count=pass_count,
+        fail_count=fail_count,
+        review_count=review_count,
+    )
+    if fail_count:
+        verification_result.status = VerificationStatus.FAIL
+    elif review_count or verification_result.full_document is not None or not gated_items:
+        verification_result.status = VerificationStatus.REVIEW
+    else:
+        verification_result.status = VerificationStatus.PASS
+    verification_result.visual_evidence = visual_evidence
+    return verification_result
 
 
 def project_text_lines_to_extractions(

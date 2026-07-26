@@ -26,12 +26,16 @@ class _HistogramPoint:
 class _PrometheusRegistry:
     def __init__(self) -> None:
         self._counters: dict[str, dict[tuple[tuple[str, str], ...], float]] = defaultdict(dict)
+        self._gauges: dict[str, dict[tuple[tuple[str, str], ...], float]] = defaultdict(dict)
         self._histograms: dict[str, dict[str, object]] = {}
 
     def inc_counter(self, name: str, labels: dict[str, str], amount: float = 1.0) -> None:
         label_key = tuple(labels.items())
         existing = self._counters[name].get(label_key, 0.0)
         self._counters[name][label_key] = existing + amount
+
+    def set_gauge(self, name: str, labels: dict[str, str], value: float) -> None:
+        self._gauges[name][tuple(labels.items())] = value
 
     def observe_histogram(
         self,
@@ -69,6 +73,12 @@ class _PrometheusRegistry:
             lines.append(f"# HELP {name} {name}")
             lines.append(f"# TYPE {name} counter")
             for labels, value in sorted(self._counters[name].items()):
+                lines.append(f"{name}{_format_labels(labels)} {value:.1f}")
+
+        for name in sorted(self._gauges):
+            lines.append(f"# HELP {name} {name}")
+            lines.append(f"# TYPE {name} gauge")
+            for labels, value in sorted(self._gauges[name].items()):
                 lines.append(f"{name}{_format_labels(labels)} {value:.1f}")
 
         for name in sorted(self._histograms):
@@ -111,6 +121,17 @@ class InMemoryTelemetryRecorder:
                 "status": status,
             },
         )
+
+    def record_task_queue_state(
+        self,
+        *,
+        pipeline_profile: str,
+        queue_depth: int,
+        rejected_count: int,
+    ) -> None:
+        labels = {"pipeline_profile": pipeline_profile}
+        self._registry.set_gauge("backlabel_verify_task_queue_depth", labels, float(queue_depth))
+        self._registry.set_gauge("backlabel_verify_task_queue_rejected", labels, float(rejected_count))
 
     def record_task_finished(self, *, pipeline_profile: str, status: str, total_duration_ms: float) -> None:
         labels = {

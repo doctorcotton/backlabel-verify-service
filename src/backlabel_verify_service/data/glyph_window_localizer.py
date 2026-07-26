@@ -4,7 +4,7 @@ import io
 
 from PIL import Image
 
-from backlabel_verify_service.application.models import GlyphWindow
+from backlabel_verify_service.application.models import GlyphWindow, GlyphWindowReliability
 
 
 class ProjectionGlyphWindowLocalizer:
@@ -30,8 +30,10 @@ class ProjectionGlyphWindowLocalizer:
             return []
         segments = self._segment_columns(content_image)
         segmentation_mode = "projection"
+        reliability = GlyphWindowReliability.HEURISTIC
         if len(segments) != len(non_space_indexes):
             segmentation_mode = "segmentation_fallback"
+            reliability = GlyphWindowReliability.UNRESOLVED
             segments = self._build_fallback_segments(content_box=content_box, count=len(non_space_indexes))
         else:
             segments = [
@@ -69,6 +71,7 @@ class ProjectionGlyphWindowLocalizer:
                     width_px=max(1, padded_right - padded_left),
                     height_px=max(1, padded_bottom - padded_top),
                     segmentation_mode=segmentation_mode,
+                    reliability=reliability,
                 )
             )
         return glyph_windows

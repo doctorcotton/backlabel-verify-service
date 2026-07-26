@@ -20,6 +20,7 @@ async def test_projection_glyph_window_localizer_uses_projection_when_segment_co
 
     assert [window.char_index for window in windows] == [0, 1]
     assert all(window.segmentation_mode == "projection" for window in windows)
+    assert all(window.reliability == "HEURISTIC" for window in windows)
 
 
 async def test_projection_glyph_window_localizer_falls_back_when_segment_count_mismatches() -> None:
@@ -35,6 +36,7 @@ async def test_projection_glyph_window_localizer_falls_back_when_segment_count_m
 
     assert [window.char_index for window in windows] == [0, 1]
     assert all(window.segmentation_mode == "segmentation_fallback" for window in windows)
+    assert all(window.reliability == "UNRESOLVED" for window in windows)
 
 
 def _build_two_glyph_png() -> bytes:

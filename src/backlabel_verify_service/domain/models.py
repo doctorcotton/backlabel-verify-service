@@ -18,6 +18,18 @@ class VerificationStatus(StrEnum):
     REVIEW = "REVIEW"
 
 
+class VisualEvidenceLevel(StrEnum):
+    PIXELS_ONLY = "PIXELS_ONLY"
+    STRUCTURE_ASSISTED = "STRUCTURE_ASSISTED"
+    PROFILE_ASSISTED = "PROFILE_ASSISTED"
+
+
+class VisualEvidenceStatus(StrEnum):
+    MATCH_EVIDENCE = "MATCH_EVIDENCE"
+    MISMATCH_EVIDENCE = "MISMATCH_EVIDENCE"
+    UNRESOLVED = "UNRESOLVED"
+
+
 class ConsensusStatus(StrEnum):
     AGREED = "AGREED"
     REVIEW = "REVIEW"
@@ -211,6 +223,75 @@ class ExpectedFieldInput:
 
 
 @dataclass(slots=True)
+class VerificationReviewItem:
+    block_id: str
+    reason: str
+    recognized_text: str
+    bounding_box: BoundingBox | None = None
+    confidence: float | None = None
+
+
+@dataclass(slots=True)
+class VerificationOverlaySummary:
+    text_block_count: int
+    suspicious_block_count: int
+    suspicious_char_count: int
+    low_confidence_block_count: int
+
+
+@dataclass(slots=True)
+class VisualCharacterEvidence:
+    expected_char: str
+    observed_char: str | None
+    char_index: int
+    bounding_box: BoundingBox | None
+    candidates: list[str] = field(default_factory=list)
+    outline_unit_id: str | None = None
+    fingerprint: str | None = None
+    status: VisualEvidenceStatus = VisualEvidenceStatus.UNRESOLVED
+    decision_reason: str = "glyph_evidence_unavailable"
+
+
+@dataclass(slots=True)
+class VisualFieldEvidence:
+    field_key: str
+    status: VisualEvidenceStatus
+    evidence_level: VisualEvidenceLevel
+    decision_reason: str
+    bounding_box: BoundingBox | None
+    characters: list[VisualCharacterEvidence] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class VisualVerificationResult:
+    evidence_level: VisualEvidenceLevel
+    fields: list[VisualFieldEvidence] = field(default_factory=list)
+    layout_evidence_error: str | None = None
+    evidence_source: str = "outline-sidecar"
+    verifier_version: str = "outline-verifier/v2"
+    visual_profile_version: str | None = None
+    reference_image_verified: bool = False
+    dictionary_version: str | None = None
+    dictionary_digest: str | None = None
+    unknown_glyph_count: int = 0
+    ambiguous_glyph_count: int = 0
+    unknown_glyphs: list[dict[str, object]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class FullDocumentVerification:
+    expected_text: str
+    actual_text: str
+    status: VerificationStatus
+    matched_rule: str
+    decision_reason: str
+    review_items: list[VerificationReviewItem] = field(default_factory=list)
+    mismatch_location: VerificationMismatchLocation | None = None
+    auto_pass_eligible: bool = False
+    overlay_summary: VerificationOverlaySummary | None = None
+
+
+@dataclass(slots=True)
 class FieldVerificationResult:
     field_key: str
     expected_text: str
@@ -232,6 +313,8 @@ class VerificationResult:
     summary: VerificationSummary
     items: list[FieldVerificationResult]
     artifacts: list[ArtifactReference] = field(default_factory=list)
+    full_document: FullDocumentVerification | None = None
+    visual_evidence: VisualVerificationResult | None = None
 
 
 @dataclass(slots=True)

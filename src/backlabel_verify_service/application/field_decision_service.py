@@ -36,6 +36,21 @@ class FieldDecisionService:
         bind_run_metadata(trace_id=trace_id, field_key=field_plan.field_key)
         ranked_candidates = self._rank_candidates(candidate_matrices)
         if not ranked_candidates:
+            fallback = self._best_display_fallback(candidate_matrices)
+            if fallback is not None:
+                matrix, provider_result = fallback
+                return FieldDecisionOutcome(
+                    field_key=field_plan.field_key,
+                    recognized_text=provider_result.text.strip(),
+                    confidence=provider_result.confidence,
+                    decision_reason="all_provider_candidates_unresolved",
+                    selected_candidate_id=matrix.candidate.candidate_id,
+                    selected_provider_name=provider_result.provider_name,
+                    bounding_box=matrix.crop.bounding_box if matrix.crop is not None else matrix.candidate.bounding_box,
+                    provider_results=matrix.provider_results,
+                    raw_recognized_text=provider_result.raw_text or provider_result.text,
+                    audit_applied=self._has_audit_activity(provider_result),
+                )
             return FieldDecisionOutcome(
                 field_key=field_plan.field_key,
                 recognized_text="",
@@ -54,7 +69,7 @@ class FieldDecisionService:
             try:
                 referee_decision = await self._referee_gateway.decide(
                     field_plan=field_plan,
-                    candidate_matrices=candidate_matrices,
+                    candidate_matrices=self._resolved_matrices(candidate_matrices),
                     trace_id=trace_id,
                 )
             except RuntimeError as error:
@@ -132,7 +147,11 @@ class FieldDecisionService:
     def _rank_candidates(self, candidate_matrices: list[CandidateOcrMatrix]) -> list[_RankedCandidate]:
         ranked: list[_RankedCandidate] = []
         for matrix in candidate_matrices:
-            usable_results = [result for result in matrix.provider_results if result.error_message is None and result.text.strip()]
+            usable_results = [
+                result
+                for result in matrix.provider_results
+                if result.error_message is None and result.text.strip() and not result.unresolved_ambiguities
+            ]
             if not usable_results:
                 continue
             grouped: dict[str, list[ProviderRegionOcrResult]] = {}
@@ -168,6 +187,7 @@ class FieldDecisionService:
             result.text.strip()
             for result in provider_results
             if result.error_message is None and result.text.strip()
+            and not result.unresolved_ambiguities
         }
         return len(text_values) > 1
 
@@ -179,11 +199,40 @@ class FieldDecisionService:
         provider_result: ProviderRegionOcrResult,
     ) -> str:
         event_actions = {str(event.get("action")) for event in provider_result.pixel_refine_events}
-        if "corrected" in event_actions:
-            return f"pixel_audit_corrected:{provider_count}:{confidence:.2f}"
         if provider_result.unresolved_ambiguities:
-            return f"pixel_audit_unresolved_fallback:{provider_count}:{confidence:.2f}"
+            return f"pixel_audit_unresolved:{provider_count}:{confidence:.2f}"
+        if "suggested" in event_actions:
+            return f"pixel_audit_suggestion_recorded:{provider_count}:{confidence:.2f}"
         return f"provider_consensus_selected:{provider_count}:{confidence:.2f}"
+
+    def _best_display_fallback(
+        self,
+        candidate_matrices: list[CandidateOcrMatrix],
+    ) -> tuple[CandidateOcrMatrix, ProviderRegionOcrResult] | None:
+        candidates = [
+            (matrix, result)
+            for matrix in candidate_matrices
+            for result in matrix.provider_results
+            if result.error_message is None and result.text.strip()
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda item: (item[1].confidence, item[0].candidate.score))
+
+    def _resolved_matrices(self, candidate_matrices: list[CandidateOcrMatrix]) -> list[CandidateOcrMatrix]:
+        return [
+            CandidateOcrMatrix(
+                candidate=matrix.candidate,
+                crop=matrix.crop,
+                crop_error=matrix.crop_error,
+                provider_results=[
+                    result
+                    for result in matrix.provider_results
+                    if not result.unresolved_ambiguities and result.error_message is None and result.text.strip()
+                ],
+            )
+            for matrix in candidate_matrices
+        ]
 
     def _has_audit_activity(self, provider_result: ProviderRegionOcrResult | None) -> bool:
         if provider_result is None:

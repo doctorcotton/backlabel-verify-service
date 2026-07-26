@@ -38,13 +38,12 @@ class StubFieldWorkflowRuntime:
     async def run_field(
         self,
         *,
-        field_plan: AgentFieldPlan,
-        image_bytes: bytes,
-        image_mime_type: str,
+        field_capture,
         trace_id: str,
         debug: bool,
     ) -> FieldAgentExecution:
-        del image_bytes, image_mime_type, trace_id, debug
+        del trace_id, debug
+        field_plan = field_capture.field_plan
         candidate = RegionCandidate(
             candidate_id=f"{self._sample.sample_id}-candidate-1",
             bounding_box=self._sample.golden_bounding_box,

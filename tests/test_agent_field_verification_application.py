@@ -3,9 +3,14 @@ from __future__ import annotations
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     CandidateOcrMatrix,
+    DocumentCapturePlan,
+    DocumentCapturePlanField,
+    DocumentFieldCaptureBundle,
     FieldAgentExecution,
     FieldDecisionOutcome,
     LosslessCropResult,
+    PlannedFieldCapture,
+    PreparedFieldCapture,
     ProviderRegionOcrResult,
     RegionCandidate,
 )
@@ -13,16 +18,16 @@ from backlabel_verify_service.application.service import VerificationApplication
 from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedFieldInput
 
 
-class StubFieldWorkflowRuntime:
-    async def run_field(
+class StubDocumentFieldCaptureRuntime:
+    async def prepare_document(
         self,
         *,
-        field_plan: AgentFieldPlan,
+        field_plans: list[AgentFieldPlan],
         image_bytes: bytes,
         image_mime_type: str,
         trace_id: str,
         debug: bool,
-    ) -> FieldAgentExecution:
+    ) -> DocumentFieldCaptureBundle:
         del image_bytes, image_mime_type, trace_id, debug
         candidate = RegionCandidate(
             candidate_id="cand-1",
@@ -38,6 +43,42 @@ class StubFieldWorkflowRuntime:
             height=24,
             bounding_box=candidate.bounding_box,
         )
+        field_plan = field_plans[0]
+        return DocumentFieldCaptureBundle(
+            plan=DocumentCapturePlan(fields=[DocumentCapturePlanField(field_key=field_plan.field_key, candidates=[candidate])]),
+            prepared_fields=[
+                PreparedFieldCapture(
+                    field_plan=field_plan,
+                    candidate_attempts=[[candidate]],
+                    planned_captures=[PlannedFieldCapture(candidate=candidate, crop=crop)],
+                )
+            ],
+            stage_metric_payloads=[
+                {
+                    "stage_name": "document_field_capture_plan",
+                    "provider_name": "document-field-capture-planner",
+                    "status": "succeeded",
+                    "duration_ms": 1.0,
+                    "block_id": None,
+                    "round_index": None,
+                }
+            ],
+            capture_sheet_png=b"sheet-bytes",
+        )
+
+
+class StubFieldWorkflowRuntime:
+    async def run_field(
+        self,
+        *,
+        field_capture: PreparedFieldCapture,
+        trace_id: str,
+        debug: bool,
+    ) -> FieldAgentExecution:
+        del trace_id, debug
+        candidate = field_capture.planned_captures[0].candidate
+        crop = field_capture.planned_captures[0].crop
+        assert crop is not None
         provider_result = ProviderRegionOcrResult(
             provider_name="vllm_a",
             text="COOL",
@@ -49,11 +90,11 @@ class StubFieldWorkflowRuntime:
             pixel_refine_events=[{"action": "corrected", "resolvedChar": "O"}],
         )
         return FieldAgentExecution(
-            field_plan=field_plan,
-            candidate_attempts=[[candidate]],
+            field_plan=field_capture.field_plan,
+            candidate_attempts=field_capture.candidate_attempts,
             candidate_matrices=[CandidateOcrMatrix(candidate=candidate, crop=crop, provider_results=[provider_result])],
             decision=FieldDecisionOutcome(
-                field_key=field_plan.field_key,
+                field_key=field_capture.field_plan.field_key,
                 recognized_text="COOL",
                 confidence=0.93,
                 decision_reason="pixel_audit_corrected:1:0.93",
@@ -70,7 +111,10 @@ class StubFieldWorkflowRuntime:
 
 async def test_agent_field_verification_task_exposes_audit_artifacts() -> None:
     runtime = StubFieldWorkflowRuntime()
-    service = VerificationApplicationService.build_agent_field_eval(field_workflow_runtime=runtime)
+    service = VerificationApplicationService.build_agent_field_eval(
+        document_field_capture_runtime=StubDocumentFieldCaptureRuntime(),
+        field_workflow_runtime=runtime,
+    )
 
     task = await service.submit_agent_verification_task(
         filename="agent-label.png",
@@ -97,12 +141,18 @@ async def test_agent_field_verification_task_exposes_audit_artifacts() -> None:
         for artifact in finished_task.artifacts
         if artifact.stage_name == "field_provider_matrix"
     )
+    capture_plan = next(
+        artifact
+        for artifact in finished_task.artifacts
+        if artifact.stage_name == "document_field_capture_plan"
+    )
     field_referee = next(
         artifact
         for artifact in finished_task.artifacts
         if artifact.stage_name == "field_referee_decision"
     )
 
+    assert capture_plan.summary["fieldCount"] == 1
     assert provider_matrix.summary["providerAudit"][0]["rawText"] == "C00L"
     assert provider_matrix.summary["providerAudit"][0]["auditedText"] == "COOL"
     assert provider_matrix.summary["providerAudit"][0]["auditTriggered"] is True

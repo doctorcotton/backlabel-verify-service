@@ -8,9 +8,10 @@ async def test_build_default_only_exposes_agent_block_vlm_capability() -> None:
     service = VerificationApplicationService.build_default()
     expected_providers = [client.provider_name for client in AgentOcrProviderRegistry().list_clients()]
 
-    assert service.list_pipeline_capabilities() == [
-        {"pipelineProfile": "agent_block_vlm", "providers": expected_providers},
-    ]
+    capabilities = service.list_pipeline_capabilities()
+    assert capabilities[0]["pipelineProfile"] == "agent_block_vlm"
+    assert [provider["name"] for provider in capabilities[0]["providers"]] == expected_providers
+    assert all("baseUrl" not in provider and "apiKey" not in provider for provider in capabilities[0]["providers"])
 
 
 async def test_submit_verification_task_accepts_inline_expected_fields() -> None:
@@ -29,6 +30,7 @@ async def test_submit_verification_task_accepts_inline_expected_fields() -> None
                 review_confidence_threshold=0.6,
             )
         ],
+        expected_full_text=None,
         document_id="doc-pass",
         template_id=None,
         debug=True,
@@ -42,7 +44,7 @@ async def test_submit_verification_task_accepts_inline_expected_fields() -> None
     assert finished_task.transcription is not None
     assert finished_task.verification is not None
     assert finished_task.verification.items[0].actual_text == "饮用水，白砂糖"
-    assert finished_task.verification.items[0].status == "PASS"
+    assert finished_task.verification.items[0].status == "REVIEW"
 
 
 async def test_build_agent_field_eval_enables_agent_verification_task() -> None:
@@ -105,5 +107,5 @@ async def test_run_verification_benchmark_returns_comparable_pipeline_field_resu
     ]
     assert [item.field_result.status.value for item in result.field_comparisons[0].pipeline_items] == [
         "PASS",
-        "PASS",
+        "REVIEW",
     ]

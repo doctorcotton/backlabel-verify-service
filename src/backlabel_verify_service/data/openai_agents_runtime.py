@@ -3,17 +3,22 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+import io
 from time import perf_counter
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
+from PIL import Image, ImageDraw
 
 from backlabel_verify_service.application.field_ambiguity_audit_service import FieldAmbiguityAuditService
 from backlabel_verify_service.application.field_decision_service import FieldDecisionService
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     CandidateOcrMatrix,
+    DocumentFieldCaptureBundle,
     FieldAgentExecution,
+    PlannedFieldCapture,
+    PreparedFieldCapture,
     PromptManifestEntry,
     ProviderRegionOcrResult,
     RefereeDecision,
@@ -21,6 +26,7 @@ from backlabel_verify_service.application.models import (
     VisionModelRequest,
 )
 from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
+from backlabel_verify_service.application.provider_ocr_policy import parse_provider_ocr_output
 from backlabel_verify_service.data.glyph_pixel_refiner import build_glyph_pixel_refiner_for_client
 from backlabel_verify_service.data.glyph_window_localizer import ProjectionGlyphWindowLocalizer
 from backlabel_verify_service.data.agent_env_config import (
@@ -49,56 +55,23 @@ from backlabel_verify_service.observability.token_usage_collector import (
     reset_token_usage_collector,
 )
 from backlabel_verify_service.application.ports import (
+    DocumentRegionPlanner,
     GlyphPixelRefiner,
     LosslessRegionCropper,
     PromptRegistry,
-    RegionDetector,
     VisionModelClient,
 )
 from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.domain.verification import normalize_text
 
 
-class _RegionCandidatePayload(BaseModel):
-    candidate_id: str = Field(alias="candidateId")
-    score: float
-    rationale: str
-    bbox: dict[str, float]
-
-
-class _LocateToolOutput(BaseModel):
-    candidates: list[_RegionCandidatePayload]
-
-
-class _ProviderResultPayload(BaseModel):
-    provider_name: str = Field(alias="providerName")
-    text: str
-    confidence: float
-    rationale: str
-    error_message: str | None = Field(default=None, alias="errorMessage")
-
-
-class _ParallelOcrCandidatePayload(BaseModel):
-    candidate_id: str = Field(alias="candidateId")
-    provider_results: list[_ProviderResultPayload] = Field(alias="providerResults")
-
-
-class _ParallelOcrToolOutput(BaseModel):
-    candidates: list[_ParallelOcrCandidatePayload]
-
-
 class _RefereeToolOutput(BaseModel):
-    final_text: str = Field(alias="finalText")
+    final_text: str
     confidence: float
     rationale: str
-    selected_candidate_id: str | None = Field(default=None, alias="selectedCandidateId")
-    selected_provider_name: str | None = Field(default=None, alias="selectedProviderName")
-    disagreeing_providers: list[str] = Field(default_factory=list, alias="disagreeingProviders")
-
-
-class _ManagerAgentOutput(BaseModel):
-    field_key: str = Field(alias="fieldKey")
-    manager_notes: str | None = Field(default=None, alias="managerNotes")
+    selected_candidate_id: str | None = None
+    selected_provider_name: str | None = None
+    disagreeing_providers: list[str] = Field(default_factory=list)
 
 
 class _RefereeAgentOutput(_RefereeToolOutput):
@@ -140,17 +113,17 @@ def _parse_referee_agent_output(output: object) -> _RefereeAgentOutput:
         raise RuntimeError("field_referee 输出类型不合法")
 
     normalized = {
-        "finalText": payload.get("finalText")
+        "final_text": payload.get("finalText")
         or payload.get("selectedText")
         or payload.get("text")
         or "",
         "confidence": payload.get("confidence", 0.5),
         "rationale": payload.get("rationale") or payload.get("reason") or "",
-        "selectedCandidateId": payload.get("selectedCandidateId") or payload.get("selected_candidate_id"),
-        "selectedProviderName": payload.get("selectedProviderName")
+        "selected_candidate_id": payload.get("selectedCandidateId") or payload.get("selected_candidate_id"),
+        "selected_provider_name": payload.get("selectedProviderName")
         or payload.get("selectedProvider")
         or payload.get("selected_provider_name"),
-        "disagreeingProviders": payload.get("disagreeingProviders")
+        "disagreeing_providers": payload.get("disagreeingProviders")
         or payload.get("disagreeing_providers")
         or [],
     }
@@ -176,11 +149,21 @@ class AgentRuntimeFactory:
             model_config=self._resolve_model_config("AGENT_REFEREE", fallback_prefix="AGENT_MANAGER"),
         )
 
+    def build_document_field_capture_runtime(
+        self,
+        *,
+        document_region_planner: DocumentRegionPlanner,
+        lossless_region_cropper: LosslessRegionCropper,
+    ) -> "OpenAiDocumentFieldCaptureRuntime":
+        return OpenAiDocumentFieldCaptureRuntime(
+            prompt_registry=self._prompt_registry,
+            document_region_planner=document_region_planner,
+            lossless_region_cropper=lossless_region_cropper,
+        )
+
     def build_field_workflow_runtime(
         self,
         *,
-        region_detector: RegionDetector,
-        lossless_region_cropper: LosslessRegionCropper,
         providers: list[VisionModelClient],
         provider_fanout_service: ProviderFanoutService,
         field_decision_service: FieldDecisionService,
@@ -188,8 +171,6 @@ class AgentRuntimeFactory:
         return OpenAiAgentsFieldWorkflowRuntime(
             prompt_registry=self._prompt_registry,
             model_config=self._resolve_model_config("AGENT_MANAGER"),
-            region_detector=region_detector,
-            lossless_region_cropper=lossless_region_cropper,
             providers=providers,
             provider_fanout_service=provider_fanout_service,
             field_decision_service=field_decision_service,
@@ -397,14 +378,207 @@ class OpenAiAgentsRefereeGateway:
         }
 
 
+class OpenAiDocumentFieldCaptureRuntime:
+    def __init__(
+        self,
+        *,
+        prompt_registry: PromptRegistry,
+        document_region_planner: DocumentRegionPlanner,
+        lossless_region_cropper: LosslessRegionCropper,
+    ) -> None:
+        self._prompt_registry = prompt_registry
+        self._document_region_planner = document_region_planner
+        self._lossless_region_cropper = lossless_region_cropper
+
+    @traceable_stage("document_field_capture", run_type="chain")
+    async def prepare_document(
+        self,
+        *,
+        field_plans: list[AgentFieldPlan],
+        image_bytes: bytes,
+        image_mime_type: str,
+        trace_id: str,
+        debug: bool,
+    ) -> DocumentFieldCaptureBundle:
+        del debug
+        bind_run_metadata(
+            trace_id=trace_id,
+            field_keys=[plan.field_key for plan in field_plans],
+            image_mime_type=image_mime_type,
+        )
+        if not field_plans:
+            return DocumentFieldCaptureBundle(plan=self._empty_plan(), prepared_fields=[])
+
+        max_candidates = agent_max_locate_candidates()
+        started_at = perf_counter()
+        plan = await self._document_region_planner.plan(
+            field_plans=field_plans,
+            image_bytes=image_bytes,
+            image_mime_type=image_mime_type,
+            max_candidates=max_candidates,
+        )
+        stage_metric_payloads = [
+            _build_metric_payload(
+                stage_name="document_field_capture_plan",
+                provider_name=self._document_region_planner.provider_name,
+                status="succeeded",
+                duration_ms=(perf_counter() - started_at) * 1000,
+            )
+        ]
+
+        prepared_fields: list[PreparedFieldCapture] = []
+        capture_sheet_items: list[tuple[str, RegionCandidate]] = []
+        for field_plan in field_plans:
+            plan_field = next((item for item in plan.fields if item.field_key == field_plan.field_key), None)
+            candidates = plan_field.candidates if plan_field is not None else []
+            deduped_candidates = self._dedupe_candidates(field_plan=field_plan, candidates=candidates)
+            planned_captures: list[PlannedFieldCapture] = []
+            for candidate in deduped_candidates:
+                crop_started_at = perf_counter()
+                padded_candidate = self._expand_candidate(field_plan=field_plan, candidate=candidate)
+                try:
+                    crop = await self._lossless_region_cropper.crop(
+                        image_bytes=image_bytes,
+                        image_mime_type=image_mime_type,
+                        candidate=padded_candidate,
+                    )
+                    planned_captures.append(PlannedFieldCapture(candidate=padded_candidate, crop=crop))
+                    capture_sheet_items.append((field_plan.field_key, padded_candidate))
+                    stage_metric_payloads.append(
+                        _build_metric_payload(
+                            stage_name="field_region_crop",
+                            provider_name=self._lossless_region_cropper.provider_name,
+                            status="succeeded",
+                            duration_ms=(perf_counter() - crop_started_at) * 1000,
+                            block_id=field_plan.field_key,
+                        )
+                    )
+                except Exception as error:
+                    planned_captures.append(
+                        PlannedFieldCapture(candidate=padded_candidate, crop=None, crop_error=str(error))
+                    )
+                    stage_metric_payloads.append(
+                        _build_metric_payload(
+                            stage_name="field_region_crop",
+                            provider_name=self._lossless_region_cropper.provider_name,
+                            status="failed",
+                            duration_ms=(perf_counter() - crop_started_at) * 1000,
+                            block_id=field_plan.field_key,
+                        )
+                    )
+            prepared_fields.append(
+                PreparedFieldCapture(
+                    field_plan=field_plan,
+                    candidate_attempts=[deduped_candidates] if deduped_candidates else [[]],
+                    planned_captures=planned_captures,
+                )
+            )
+        return DocumentFieldCaptureBundle(
+            plan=plan,
+            prepared_fields=prepared_fields,
+            stage_metric_payloads=stage_metric_payloads,
+            capture_sheet_png=self._build_capture_sheet(
+                image_bytes=image_bytes,
+                image_mime_type=image_mime_type,
+                capture_sheet_items=capture_sheet_items,
+            ),
+        )
+
+    def _empty_plan(self):
+        from backlabel_verify_service.application.models import DocumentCapturePlan
+
+        return DocumentCapturePlan(fields=[])
+
+    def _expand_candidate(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        candidate: RegionCandidate,
+    ) -> RegionCandidate:
+        bbox = candidate.bounding_box
+        if field_plan.field_key in _LONG_TEXT_FIELD_KEYS:
+            ratio = 0.04
+            min_padding = 16.0
+            max_padding = 48.0
+        else:
+            ratio = 0.02
+            min_padding = 8.0
+            max_padding = 24.0
+        horizontal_padding = min(max(bbox.width * ratio, min_padding), max_padding)
+        vertical_padding = min(max(bbox.height * ratio, min_padding), max_padding)
+        return RegionCandidate(
+            candidate_id=candidate.candidate_id,
+            bounding_box=BoundingBox(
+                left=max(0.0, bbox.left - horizontal_padding),
+                top=max(0.0, bbox.top - vertical_padding),
+                width=bbox.width + horizontal_padding * 2,
+                height=bbox.height + vertical_padding * 2,
+            ),
+            score=candidate.score,
+            rationale=candidate.rationale,
+        )
+
+    def _dedupe_candidates(
+        self,
+        *,
+        field_plan: AgentFieldPlan,
+        candidates: list[RegionCandidate],
+    ) -> list[RegionCandidate]:
+        del field_plan
+        ranked = sorted(candidates, key=lambda item: item.score, reverse=True)
+        accepted: list[RegionCandidate] = []
+        for candidate in ranked:
+            if candidate.bounding_box.width <= 0 or candidate.bounding_box.height <= 0:
+                continue
+            if any(self._iou(candidate.bounding_box, kept.bounding_box) >= 0.85 for kept in accepted):
+                continue
+            accepted.append(candidate)
+        return accepted
+
+    def _iou(self, left_box: BoundingBox, right_box: BoundingBox) -> float:
+        left = max(left_box.left, right_box.left)
+        top = max(left_box.top, right_box.top)
+        right = min(left_box.left + left_box.width, right_box.left + right_box.width)
+        bottom = min(left_box.top + left_box.height, right_box.top + right_box.height)
+        if right <= left or bottom <= top:
+            return 0.0
+        intersection = (right - left) * (bottom - top)
+        union = left_box.width * left_box.height + right_box.width * right_box.height - intersection
+        if union <= 0:
+            return 0.0
+        return intersection / union
+
+    def _build_capture_sheet(
+        self,
+        *,
+        image_bytes: bytes,
+        image_mime_type: str,
+        capture_sheet_items: list[tuple[str, RegionCandidate]],
+    ) -> bytes | None:
+        del image_mime_type
+        if not capture_sheet_items:
+            return None
+        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        drawer = ImageDraw.Draw(image)
+        for field_key, candidate in capture_sheet_items:
+            bbox = candidate.bounding_box
+            left = int(bbox.left)
+            top = int(bbox.top)
+            right = int(bbox.left + bbox.width)
+            bottom = int(bbox.top + bbox.height)
+            drawer.rectangle((left, top, right, bottom), outline=(255, 0, 0), width=3)
+            drawer.text((left, max(0, top - 14)), f"{field_key}/{candidate.candidate_id}", fill=(255, 0, 0))
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue()
+
+
 class OpenAiAgentsFieldWorkflowRuntime:
     def __init__(
         self,
         *,
         prompt_registry: PromptRegistry,
         model_config: _AgentModelConfig,
-        region_detector: RegionDetector,
-        lossless_region_cropper: LosslessRegionCropper,
         providers: list[VisionModelClient],
         provider_fanout_service: ProviderFanoutService,
         field_decision_service: FieldDecisionService,
@@ -413,8 +587,6 @@ class OpenAiAgentsFieldWorkflowRuntime:
     ) -> None:
         self._prompt_registry = prompt_registry
         self._model_config = model_config
-        self._region_detector = region_detector
-        self._lossless_region_cropper = lossless_region_cropper
         self._providers = list(providers)
         self._provider_fanout_service = provider_fanout_service
         self._field_decision_service = field_decision_service
@@ -425,20 +597,16 @@ class OpenAiAgentsFieldWorkflowRuntime:
     async def run_field(
         self,
         *,
-        field_plan: AgentFieldPlan,
-        image_bytes: bytes,
-        image_mime_type: str,
+        field_capture: PreparedFieldCapture,
         trace_id: str,
         debug: bool,
     ) -> FieldAgentExecution:
-        bind_run_metadata(trace_id=trace_id, field_key=field_plan.field_key, image_mime_type=image_mime_type)
+        bind_run_metadata(trace_id=trace_id, field_key=field_capture.field_plan.field_key)
         del debug
         token_ctx = activate_token_usage_collector()
         try:
             return await self._run_field_workflow(
-                field_plan=field_plan,
-                image_bytes=image_bytes,
-                image_mime_type=image_mime_type,
+                field_capture=field_capture,
                 trace_id=trace_id,
             )
         finally:
@@ -447,207 +615,50 @@ class OpenAiAgentsFieldWorkflowRuntime:
     async def _run_field_workflow(
         self,
         *,
-        field_plan: AgentFieldPlan,
-        image_bytes: bytes,
-        image_mime_type: str,
+        field_capture: PreparedFieldCapture,
         trace_id: str,
     ) -> FieldAgentExecution:
-        Agent, Runner, ModelSettings, function_tool = self._import_agents()
-        max_locate_attempts = agent_max_locate_attempts()
-        max_locate_candidates = agent_max_locate_candidates()
+        field_plan = field_capture.field_plan
         max_ocr_candidates = agent_max_ocr_candidates()
-        candidate_attempts: list[list[RegionCandidate]] = []
-        candidate_by_id: dict[str, RegionCandidate] = {}
+        candidate_attempts = list(field_capture.candidate_attempts)
+        candidate_by_id: dict[str, PlannedFieldCapture] = {
+            item.candidate.candidate_id: item for item in field_capture.planned_captures
+        }
         matrix_by_candidate_id: dict[str, CandidateOcrMatrix] = {}
         stage_metric_payloads: list[dict[str, object]] = []
-        decision_holder: dict[str, Any] = {"decision": None}
-
-        async def locate_field_region_impl() -> _LocateToolOutput:
-            """定位当前字段最可能出现的候选区域，只返回区域框与候选说明。"""
-
-            if candidate_by_id:
-                return _LocateToolOutput(
-                    candidates=[
-                        _RegionCandidatePayload(
-                            candidateId=candidate.candidate_id,
-                            score=candidate.score,
-                            rationale=candidate.rationale,
-                            bbox=self._serialize_bbox(candidate.bounding_box),
-                        )
-                        for candidate in candidate_by_id.values()
-                    ]
-                )
-            for attempt_index in range(1, max_locate_attempts + 1):
-                started_at = perf_counter()
-                detected = await self._region_detector.detect(
+        selected_candidate_ids = self._select_top_candidate_ids(
+            {candidate_id: capture.candidate for candidate_id, capture in candidate_by_id.items()},
+            limit=max_ocr_candidates,
+        )
+        for candidate_id in selected_candidate_ids:
+            matrix = matrix_by_candidate_id.get(candidate_id)
+            if matrix is None:
+                matrix = await self._build_candidate_matrix(
                     field_plan=field_plan,
-                    image_bytes=image_bytes,
-                    image_mime_type=image_mime_type,
-                    max_candidates=max_locate_candidates,
-                    attempt_index=attempt_index,
+                    planned_capture=candidate_by_id[candidate_id],
+                    trace_id=trace_id,
+                    stage_metric_payloads=stage_metric_payloads,
                 )
-                duration_ms = (perf_counter() - started_at) * 1000
-                usable_candidates = [candidate for candidate in detected[:max_locate_candidates] if candidate.bounding_box.width > 0 and candidate.bounding_box.height > 0]
-                candidate_attempts.append(usable_candidates)
-                stage_metric_payloads.append(
-                    self._metric_payload(
-                        stage_name="field_region_candidates",
-                        provider_name=self._region_detector.provider_name,
-                        status="succeeded",
-                        duration_ms=duration_ms,
-                        block_id=field_plan.field_key,
-                        round_index=attempt_index,
-                    )
-                )
-                if usable_candidates:
-                    for candidate in usable_candidates:
-                        existing = candidate_by_id.get(candidate.candidate_id)
-                        if existing is None or candidate.score > existing.score:
-                            candidate_by_id[candidate.candidate_id] = candidate
-                    if field_plan.field_key not in _LONG_TEXT_FIELD_KEYS:
-                        break
-            return _LocateToolOutput(
-                candidates=[
-                    _RegionCandidatePayload(
-                        candidateId=candidate.candidate_id,
-                        score=candidate.score,
-                        rationale=candidate.rationale,
-                        bbox=self._serialize_bbox(candidate.bounding_box),
-                    )
-                    for candidate in candidate_by_id.values()
-                    ]
-                )
-
-        @function_tool
-        async def locate_field_region() -> _LocateToolOutput:
-            """定位当前字段最可能出现的候选区域，只返回区域框与候选说明。"""
-
-            return await locate_field_region_impl()
-
-        async def parallel_region_ocr_impl(candidate_ids: list[str]) -> _ParallelOcrToolOutput:
-            """对指定候选区域做无损裁图，并把每个区域并行送给全部 OCR provider。"""
-
-            if not candidate_by_id:
-                await locate_field_region_impl()
-            if not candidate_ids:
-                candidate_ids = self._select_top_candidate_ids(candidate_by_id, limit=max_ocr_candidates)
-            payloads: list[_ParallelOcrCandidatePayload] = []
-            for candidate_id in candidate_ids:
-                matrix = matrix_by_candidate_id.get(candidate_id)
-                if matrix is None:
-                    matrix = await self._build_candidate_matrix(
-                        field_plan=field_plan,
-                        candidate=candidate_by_id[candidate_id],
-                        image_bytes=image_bytes,
-                        image_mime_type=image_mime_type,
-                        trace_id=trace_id,
-                        stage_metric_payloads=stage_metric_payloads,
-                    )
-                    matrix_by_candidate_id[candidate_id] = matrix
-                payloads.append(
-                    _ParallelOcrCandidatePayload(
-                        candidateId=matrix.candidate.candidate_id,
-                        providerResults=[
-                            _ProviderResultPayload(
-                                providerName=result.provider_name,
-                                text=result.text,
-                                confidence=result.confidence,
-                                rationale=result.rationale,
-                                errorMessage=result.error_message,
-                            )
-                            for result in matrix.provider_results
-                        ],
-                    )
-                )
-            return _ParallelOcrToolOutput(candidates=payloads)
-
-        @function_tool
-        async def parallel_region_ocr(candidate_ids: list[str]) -> _ParallelOcrToolOutput:
-            """对指定候选区域做无损裁图，并把每个区域并行送给全部 OCR provider。"""
-
-            return await parallel_region_ocr_impl(candidate_ids)
-
-        async def referee_field_impl(candidate_ids: list[str] | None = None) -> _RefereeToolOutput:
-            """对已识别候选做最终择优裁判，不接触 expected text。"""
-
-            if not matrix_by_candidate_id:
-                await parallel_region_ocr_impl([])
-            selected_matrices = [
+                matrix_by_candidate_id[candidate_id] = matrix
+        referee_started_at = perf_counter()
+        decision = await self._field_decision_service.decide(
+            field_plan=field_plan,
+            candidate_matrices=[
                 matrix_by_candidate_id[candidate_id]
-                for candidate_id in (candidate_ids or list(matrix_by_candidate_id.keys()))
+                for candidate_id in selected_candidate_ids
                 if candidate_id in matrix_by_candidate_id
-            ]
-            referee_started_at = perf_counter()
-            decision = await self._field_decision_service.decide(
-                field_plan=field_plan,
-                candidate_matrices=selected_matrices,
-                trace_id=trace_id,
+            ],
+            trace_id=trace_id,
+        )
+        stage_metric_payloads.append(
+            self._metric_payload(
+                stage_name="field_referee_decision",
+                provider_name="field-referee",
+                status="succeeded",
+                duration_ms=(perf_counter() - referee_started_at) * 1000,
+                block_id=field_plan.field_key,
             )
-            stage_metric_payloads.append(
-                self._metric_payload(
-                    stage_name="field_referee_decision",
-                    provider_name="field-referee",
-                    status="succeeded",
-                    duration_ms=(perf_counter() - referee_started_at) * 1000,
-                    block_id=field_plan.field_key,
-                )
-            )
-            decision_holder["decision"] = decision
-            return _RefereeToolOutput(
-                finalText=decision.recognized_text,
-                confidence=decision.confidence,
-                rationale=decision.decision_reason,
-                selectedCandidateId=decision.selected_candidate_id,
-                selectedProviderName=decision.selected_provider_name,
-                disagreeingProviders=decision.disagreeing_providers,
-            )
-
-        @function_tool
-        async def referee_field(candidate_ids: list[str] | None = None) -> _RefereeToolOutput:
-            """对已识别候选做最终择优裁判，不接触 expected text。"""
-
-            return await referee_field_impl(candidate_ids)
-
-        manager_agent_kwargs: dict[str, object] = {
-            "name": "Field Manager Agent",
-            "instructions": self._agent_instructions("agent_manager"),
-            "model": self._build_model(),
-            "model_settings": ModelSettings(
-                parallel_tool_calls=False,
-                metadata={
-                    "task_trace_id": trace_id,
-                    "agent_role": "field_manager",
-                    "field_key": field_plan.field_key,
-                },
-            ),
-            "tools": [locate_field_region, parallel_region_ocr, referee_field],
-        }
-        if not is_dashscope_base_url(self._model_config.base_url):
-            manager_agent_kwargs["output_type"] = _ManagerAgentOutput
-        if is_dashscope_base_url(self._model_config.base_url):
-            # Qwen 在 Agents SDK 多轮 tool calling 上不稳定，直接走确定性三步编排。
-            await locate_field_region_impl()
-            await parallel_region_ocr_impl([])
-            await referee_field_impl(self._select_top_candidate_ids(candidate_by_id, limit=max_ocr_candidates))
-            manager_notes = "dashscope:deterministic_field_workflow"
-        else:
-            manager_agent = Agent(**manager_agent_kwargs)
-            manager_input = self._agent_user_input(
-                f"字段名：{field_plan.field_key}\n"
-                "你必须先定位候选区域，再并行识别候选区域，最后调用 referee_field 输出最终结构化结论。"
-            )
-            manager_result = await Runner.run(manager_agent, manager_input, max_turns=6)
-            manager_output = manager_result.final_output
-            if decision_holder["decision"] is None:
-                await referee_field_impl(self._select_top_candidate_ids(candidate_by_id, limit=max_ocr_candidates))
-            manager_notes = None
-            if isinstance(manager_output, _ManagerAgentOutput):
-                manager_notes = manager_output.manager_notes
-            elif isinstance(manager_output, str) and manager_output.strip():
-                manager_notes = manager_output.strip()
-        decision = decision_holder["decision"]
-        if decision is None:
-            raise RuntimeError(f"字段 {field_plan.field_key} 未生成最终裁判")
+        )
         collector = get_token_usage_collector()
         if collector is not None:
             for record in collector.drain():
@@ -667,7 +678,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
             candidate_attempts=candidate_attempts,
             candidate_matrices=list(matrix_by_candidate_id.values()),
             decision=decision,
-            manager_notes=manager_notes,
+            manager_notes="document_capture:prefetched",
             stage_metric_payloads=stage_metric_payloads,
         )
 
@@ -675,47 +686,19 @@ class OpenAiAgentsFieldWorkflowRuntime:
         self,
         *,
         field_plan: AgentFieldPlan,
-        candidate: RegionCandidate,
-        image_bytes: bytes,
-        image_mime_type: str,
+        planned_capture: PlannedFieldCapture,
         trace_id: str,
         stage_metric_payloads: list[dict[str, object]],
     ) -> CandidateOcrMatrix:
-        crop_started_at = perf_counter()
-        try:
-            crop = await self._lossless_region_cropper.crop(
-                image_bytes=image_bytes,
-                image_mime_type=image_mime_type,
-                candidate=candidate,
-            )
-        except Exception as error:
-            duration_ms = (perf_counter() - crop_started_at) * 1000
-            stage_metric_payloads.append(
-                self._metric_payload(
-                    stage_name="field_region_crop",
-                    provider_name=self._lossless_region_cropper.provider_name,
-                    status="failed",
-                    duration_ms=duration_ms,
-                    block_id=field_plan.field_key,
-                )
-            )
+        candidate = planned_capture.candidate
+        crop = planned_capture.crop
+        if crop is None:
             return CandidateOcrMatrix(
                 candidate=candidate,
                 crop=None,
                 provider_results=[],
-                crop_error=str(error),
+                crop_error=planned_capture.crop_error,
             )
-
-        crop_duration_ms = (perf_counter() - crop_started_at) * 1000
-        stage_metric_payloads.append(
-            self._metric_payload(
-                stage_name="field_region_crop",
-                provider_name=self._lossless_region_cropper.provider_name,
-                status="succeeded",
-                duration_ms=crop_duration_ms,
-                block_id=field_plan.field_key,
-            )
-        )
         request = VisionModelRequest(
             system_prompt=self._prompt_registry.render("provider_region_ocr"),
             user_prompt=f"字段名：{field_plan.field_key}\n请返回该字段区域图的最终文字。",
@@ -766,11 +749,16 @@ class OpenAiAgentsFieldWorkflowRuntime:
                         rationale="provider_failed",
                         normalized_text="",
                         error_message=response.error_message,
+                        provider_tier=getattr(response, "provider_tier", "unknown"),
+                        circuit_state=getattr(response, "circuit_state", "unavailable"),
+                        provider_inflight=getattr(response, "inflight", 0),
+                        provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
+                        provider_wait_ms=getattr(response, "wait_ms", 0.0),
                     )
                 )
                 continue
             try:
-                payload = self._parse_provider_output(response.output_text or "")
+                payload = parse_provider_ocr_output(response.output_text or "")
             except Exception as error:
                 provider_results.append(
                     ProviderRegionOcrResult(
@@ -780,17 +768,27 @@ class OpenAiAgentsFieldWorkflowRuntime:
                         rationale="provider_output_invalid",
                         normalized_text="",
                         error_message=str(error),
+                        provider_tier=getattr(response, "provider_tier", "unknown"),
+                        circuit_state=getattr(response, "circuit_state", "unavailable"),
+                        provider_inflight=getattr(response, "inflight", 0),
+                        provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
+                        provider_wait_ms=getattr(response, "wait_ms", 0.0),
                     )
                 )
                 continue
             provider_results.append(
                 ProviderRegionOcrResult(
                     provider_name=response.provider_name,
-                    text=payload["text"],
-                    confidence=float(payload["confidence"]),
-                    rationale=payload["rationale"],
-                    normalized_text=normalize_text(payload["text"]),
-                    raw_text=payload["text"],
+                    text=payload.text,
+                    confidence=payload.confidence,
+                    rationale=payload.rationale,
+                    normalized_text=normalize_text(payload.text),
+                    raw_text=payload.text,
+                    provider_tier=getattr(response, "provider_tier", "unknown"),
+                    circuit_state=getattr(response, "circuit_state", "unavailable"),
+                    provider_inflight=getattr(response, "inflight", 0),
+                    provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
+                    provider_wait_ms=getattr(response, "wait_ms", 0.0),
                 )
             )
         audited_results: list[ProviderRegionOcrResult] = []
@@ -811,6 +809,11 @@ class OpenAiAgentsFieldWorkflowRuntime:
                 image_mime_type=crop.image_mime_type,
                 trace_id=trace_id,
                 refiner=self._glyph_pixel_refiners.get(result.provider_name),
+                provider_tier=result.provider_tier,
+                circuit_state=result.circuit_state,
+                provider_inflight=result.provider_inflight,
+                provider_wait_timeout_count=result.provider_wait_timeout_count,
+                provider_wait_ms=result.provider_wait_ms,
             )
             audited_results.append(audited_result)
             stage_metric_payloads.extend(audit_metric_payloads)
@@ -819,20 +822,6 @@ class OpenAiAgentsFieldWorkflowRuntime:
             crop=crop,
             provider_results=audited_results,
         )
-
-    def _parse_provider_output(self, payload_text: str) -> dict[str, Any]:
-        try:
-            payload = json.loads(payload_text)
-        except json.JSONDecodeError as error:
-            raise RuntimeError(f"provider OCR 输出不是合法 JSON: {error}") from error
-        required_keys = {"text", "confidence", "rationale"}
-        if not required_keys.issubset(payload):
-            raise RuntimeError("provider OCR 输出缺少必填字段")
-        return {
-            "text": str(payload["text"]),
-            "confidence": float(payload["confidence"]),
-            "rationale": str(payload["rationale"]),
-        }
 
     def _build_model(self) -> Any:
         return _build_agents_model(self._model_config)

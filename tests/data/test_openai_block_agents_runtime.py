@@ -206,8 +206,12 @@ async def test_block_runtime_only_exposes_split_tool_and_still_runs_deterministi
         {
             "providerName": "vllm_a",
             "confidence": 0.96,
-            "text": "配料：饮用水，白砂糖",
-            "rationale": "字符清晰",
+            "textLength": 10,
             "errorMessage": None,
+            "tier": "unknown",
+            "circuitState": "unavailable",
+            "inflight": 0,
+            "waitTimeoutCount": 0,
+            "waitMs": 0.0,
         }
     ]

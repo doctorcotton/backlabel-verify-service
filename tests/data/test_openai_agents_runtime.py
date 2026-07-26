@@ -6,13 +6,14 @@ from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     FieldDecisionOutcome,
     LosslessCropResult,
+    PlannedFieldCapture,
+    PreparedFieldCapture,
     RegionCandidate,
 )
 from backlabel_verify_service.application.field_ambiguity_audit_service import FieldAmbiguityAuditService
 from backlabel_verify_service.data.openai_agents_runtime import (
     OpenAiAgentsFieldWorkflowRuntime,
     _AgentModelConfig,
-    _ManagerAgentOutput,
 )
 from backlabel_verify_service.data.glyph_window_localizer import ProjectionGlyphWindowLocalizer
 from backlabel_verify_service.domain.models import BoundingBox
@@ -140,7 +141,7 @@ class FakeFunctionTool:
         return await self._func(*args, **kwargs)
 
 
-async def test_field_runtime_keeps_local_fallbacks_working_when_function_tool_is_not_callable() -> None:
+async def test_field_runtime_consumes_document_prefetched_capture_without_manager_agent() -> None:
     runtime = OpenAiAgentsFieldWorkflowRuntime(
         prompt_registry=StubPromptRegistry(),
         model_config=_AgentModelConfig(
@@ -150,8 +151,6 @@ async def test_field_runtime_keeps_local_fallbacks_working_when_function_tool_is
             api_mode="responses",
             timeout_seconds=30.0,
         ),
-        region_detector=StubRegionDetector(),
-        lossless_region_cropper=StubLosslessRegionCropper(),
         providers=[],
         provider_fanout_service=StubProviderFanoutService(),
         field_decision_service=StubFieldDecisionService(),
@@ -161,49 +160,27 @@ async def test_field_runtime_keeps_local_fallbacks_working_when_function_tool_is
         ),
         glyph_pixel_refiners={},
     )
-    tool_names: list[str] = []
-
-    class FakeAgent:
-        def __init__(self, *, tools, output_type, **kwargs) -> None:
-            del kwargs, output_type
-            tool_names.extend(tool.__name__ for tool in tools)
-            self.tools = list(tools)
-
-    class FakeRunner:
-        @staticmethod
-        async def run(agent, input_text: str, max_turns: int):
-            del input_text, max_turns
-            await agent.tools[1].invoke([])
-            await agent.tools[2].invoke([])
-            return type(
-                "FakeResult",
-                (),
-                {
-                    "final_output": _ManagerAgentOutput.model_validate(
-                        {"fieldKey": "ingredients", "managerNotes": "field-finished"}
-                    )
-                },
-            )()
-
-    class FakeModelSettings:
-        def __init__(self, **kwargs) -> None:
-            self.kwargs = kwargs
-
-    runtime._import_agents = lambda: (  # type: ignore[method-assign]
-        FakeAgent,
-        FakeRunner,
-        FakeModelSettings,
-        lambda func: FakeFunctionTool(func),
+    candidate = RegionCandidate(
+        candidate_id="ingredients-candidate",
+        bounding_box=BoundingBox(left=10, top=20, width=120, height=40),
+        score=0.98,
+        rationale="字段正文区域",
     )
-
-    execution = await runtime.run_field(
-        field_plan=AgentFieldPlan(field_key="ingredients"),
+    crop = await StubLosslessRegionCropper().crop(
         image_bytes=b"page-image",
         image_mime_type="image/png",
+        candidate=candidate,
+    )
+    execution = await runtime.run_field(
+        field_capture=PreparedFieldCapture(
+            field_plan=AgentFieldPlan(field_key="ingredients"),
+            candidate_attempts=[[candidate]],
+            planned_captures=[PlannedFieldCapture(candidate=candidate, crop=crop)],
+        ),
         trace_id="trace_1",
         debug=True,
     )
 
-    assert tool_names == ["locate_field_region", "parallel_region_ocr", "referee_field"]
     assert execution.decision.recognized_text == "配料：饮用水，白砂糖"
     assert [result.provider_name for result in execution.decision.provider_results] == ["kimi"]
+    assert execution.manager_notes == "document_capture:prefetched"

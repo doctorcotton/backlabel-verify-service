@@ -102,6 +102,32 @@ class TaskArtifactPersistence:
             raise source_file_missing_error(task.task_id)
         return content
 
+    async def save_layout_evidence(self, *, task, content: bytes) -> ArtifactStoragePointer:
+        artifact_id = f"artifact_{uuid4().hex}"
+        storage_pointer = await self._artifact_content_store.put_bytes(
+            task_id=task.task_id,
+            artifact_id=artifact_id,
+            content=content,
+            content_type="application/json",
+        )
+        await self._artifact_index_repository.save_reference(
+            task.task_id,
+            ArtifactReference(
+                artifact_id=artifact_id,
+                stage_name="layout_evidence",
+                provider_name="outline-structure-upload",
+                content_type="application/json",
+                storage_uri=storage_pointer.storage_uri,
+                summary={"contentLength": storage_pointer.content_length},
+            ),
+        )
+        return storage_pointer
+
+    async def load_layout_evidence(self, *, task) -> bytes | None:
+        if task.layout_evidence_ref is None:
+            return None
+        return await self._artifact_content_store.get_bytes(task.layout_evidence_ref.storage_key)
+
     async def save_artifact(
         self,
         *,

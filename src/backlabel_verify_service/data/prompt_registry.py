@@ -6,6 +6,12 @@ from pathlib import Path
 from hashlib import sha256
 
 from backlabel_verify_service.application.models import PromptManifestEntry
+from backlabel_verify_service.application.models import build_prompt_manifest_digest
+
+
+def build_manifest_digest(manifest: list[PromptManifestEntry]) -> str:
+    """保留旧导入入口，真实摘要算法统一由应用模型提供。"""
+    return build_prompt_manifest_digest(manifest)
 
 
 @dataclass(slots=True, frozen=True)

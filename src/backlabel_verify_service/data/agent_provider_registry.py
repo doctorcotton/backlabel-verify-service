@@ -17,6 +17,7 @@ from backlabel_verify_service.data.consensus_provider_registry import (
     DEFAULT_QWEN_MODEL,
 )
 from backlabel_verify_service.data.openai_compatible_vision_client import OpenAiCompatibleVisionModelClient
+from backlabel_verify_service.data.protected_vision_model_client import ProtectedVisionModelClient
 
 
 @dataclass(slots=True, frozen=True)
@@ -27,6 +28,14 @@ class AgentProviderSpec:
     model: str
     api_mode: str = "chat_completions"
     image_input_mode: str = "data_url"
+    tier: str = "secondary"
+    priority: int = 100
+    max_concurrency: int = 1
+    max_image_side: int = 2048
+    supports_image_detail: bool = False
+    structured_output_mode: str = "json_schema"
+    circuit_failure_threshold: int = 5
+    circuit_cooldown_seconds: float = 30.0
 
 
 class AgentOcrProviderRegistry:
@@ -47,6 +56,9 @@ class AgentOcrProviderRegistry:
                 model=spec.model,
                 api_mode=spec.api_mode,
                 image_input_mode=spec.image_input_mode,
+                max_image_side=spec.max_image_side,
+                supports_image_detail=spec.supports_image_detail,
+                structured_output_mode=spec.structured_output_mode,
             )
             if cache_dir:
                 client = CachedVisionModelClient(
@@ -54,14 +66,29 @@ class AgentOcrProviderRegistry:
                     cache_dir=Path(cache_dir),
                     model=spec.model,
                 )
-            clients.append(client)
+            clients.append(
+                ProtectedVisionModelClient(
+                    inner=client,
+                    tier=spec.tier,
+                    priority=spec.priority,
+                    max_concurrency=spec.max_concurrency,
+                    acquire_timeout_seconds=2.0,
+                    circuit_failure_threshold=spec.circuit_failure_threshold,
+                    circuit_cooldown_seconds=spec.circuit_cooldown_seconds,
+                    max_image_side=spec.max_image_side,
+                    supports_image_detail=spec.supports_image_detail,
+                    structured_output_mode=spec.structured_output_mode,
+                )
+            )
         return clients
 
     def _load_specs(self) -> list[AgentProviderSpec]:
         raw_specs = os.getenv("AGENT_OCR_PROVIDER_SPECS", "").strip()
         if raw_specs:
             payload = json.loads(raw_specs)
-            return [
+            if not isinstance(payload, list) or not payload:
+                raise RuntimeError("AGENT_OCR_PROVIDER_SPECS 必须是非空数组")
+            specs = [
                 AgentProviderSpec(
                     name=str(item["name"]),
                     base_url=str(item["baseUrl"]),
@@ -69,9 +96,19 @@ class AgentOcrProviderRegistry:
                     model=str(item["model"]),
                     api_mode=str(item.get("apiMode", "chat_completions")),
                     image_input_mode=str(item.get("imageInputMode", "data_url")),
+                    tier=str(item.get("tier", "primary" if index == 0 else "secondary")),
+                    priority=int(item.get("priority", index)),
+                    max_concurrency=int(item.get("maxConcurrency", 1)),
+                    max_image_side=int(item.get("maxImageSide", 2048)),
+                    supports_image_detail=bool(item.get("supportsImageDetail", False)),
+                    structured_output_mode=str(item.get("structuredOutputMode", "json_schema")),
+                    circuit_failure_threshold=int(item.get("circuitFailureThreshold", 5)),
+                    circuit_cooldown_seconds=float(item.get("circuitCooldownSeconds", 30)),
                 )
-                for item in payload
+                for index, item in enumerate(payload)
             ]
+            self._validate_specs(specs)
+            return specs
 
         openai_base_url = os.getenv("OPENAI_BASE_URL", DEFAULT_OPENAI_BASE_URL)
         openai_api_key = os.getenv("OPENAI_API_KEY", "")
@@ -83,6 +120,8 @@ class AgentOcrProviderRegistry:
                 api_key=os.getenv("AGENT_OCR_PRIMARY_API_KEY", openai_api_key),
                 model=os.getenv("AGENT_OCR_PRIMARY_MODEL", openai_model),
                 api_mode=os.getenv("AGENT_OCR_PRIMARY_API_MODE", "chat_completions"),
+                tier="primary",
+                priority=0,
             ),
             AgentProviderSpec(
                 name="vllm_b",
@@ -90,6 +129,8 @@ class AgentOcrProviderRegistry:
                 api_key=os.getenv("AGENT_OCR_SECONDARY_API_KEY", os.getenv("OPENAI_SECONDARY_API_KEY", openai_api_key)),
                 model=os.getenv("AGENT_OCR_SECONDARY_MODEL", os.getenv("OPENAI_SECONDARY_MODEL", openai_model)),
                 api_mode=os.getenv("AGENT_OCR_SECONDARY_API_MODE", "chat_completions"),
+                tier="secondary",
+                priority=1,
             ),
         ]
 
@@ -102,6 +143,9 @@ class AgentOcrProviderRegistry:
                     api_key=kimi_api_key,
                     model=os.getenv("KIMI_MODEL", DEFAULT_KIMI_MODEL),
                     api_mode=os.getenv("KIMI_API_MODE", "chat_completions"),
+                    tier="secondary",
+                    priority=10,
+                    supports_image_detail=True,
                 )
             )
 
@@ -114,6 +158,21 @@ class AgentOcrProviderRegistry:
                     api_key=qwen_api_key,
                     model=os.getenv("QWEN_MODEL", DEFAULT_QWEN_MODEL),
                     api_mode=os.getenv("QWEN_API_MODE", "chat_completions"),
+                    tier="secondary",
+                    priority=20,
                 )
             )
         return specs
+
+    def _validate_specs(self, specs: list[AgentProviderSpec]) -> None:
+        for spec in specs:
+            if spec.tier not in {"primary", "secondary"}:
+                raise RuntimeError(f"provider {spec.name} tier 必须是 primary 或 secondary")
+            if spec.max_concurrency <= 0 or spec.max_image_side <= 0:
+                raise RuntimeError(f"provider {spec.name} 并发和图片尺寸必须为正数")
+            if spec.circuit_failure_threshold <= 0 or spec.circuit_cooldown_seconds <= 0:
+                raise RuntimeError(f"provider {spec.name} 熔断配置必须为正数")
+            if spec.structured_output_mode not in {"json_schema", "json_object", "prompt_only"}:
+                raise RuntimeError(f"provider {spec.name} structuredOutputMode 非法")
+        if not any(spec.tier == "primary" for spec in specs):
+            raise RuntimeError("至少需要一个 primary provider")

@@ -302,6 +302,7 @@ class ConsensusTranscribeDocumentUseCase:
             stage_name="act",
             block_id=block.block_id,
             round_index=round_index,
+            execution_mode="all",
         )
         candidates = [
             self._build_candidate_from_response(

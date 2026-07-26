@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "triple-format-export/v1",
+  "outlineStructure": {
+    "schemaVersion": "outline-structure/v2",
+    "hasTextSemantics": false,
+    "visualProfileVersion": "illustrator-outline/v1",
+    "fingerprintAlgorithm": "sha256:outline-canonical-v1",
+    "artboard": {
+      "index": 0,
+      "name": "标签",
+      "rect": [0, 1, 1, 0]
+    },
+    "referenceImage": {
+      "fileName": "reference.png",
+      "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+      "width": 1,
+      "height": 1,
+      "ppi": 600,
+      "verified": true
+    },
+    "objects": [
+      {
+        "objectId": "pageItem:1",
+        "fieldKey": "product_code",
+        "geometricBounds": [0, 1, 1, 0]
+      }
+    ],
+    "outlineUnits": [
+      {
+        "outlineUnitId": "outline-unit:1",
+        "fieldKey": "product_code",
+        "typename": "CompoundPathItem",
+        "geometricBounds": [0, 1, 1, 0],
+        "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pathCount": 1,
+        "pointCount": 4,
+        "readingOrder": 0,
+        "eligible": true,
+        "eligibilityReasons": []
+      }
+    ],
+    "truncated": false,
+    "unsupportedReasons": [],
+    "limits": {
+      "maxOutlineUnits": 20000,
+      "maxPathPoints": 1000000,
+      "maxSidecarBytes": 16777216
+    },
+    "counts": {
+      "outlineUnits": 1,
+      "pathPoints": 4
+    }
+  }
+}

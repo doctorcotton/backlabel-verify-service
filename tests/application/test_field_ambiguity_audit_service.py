@@ -103,11 +103,13 @@ async def test_field_ambiguity_audit_service_only_refines_configured_confusion_p
     )
 
     assert result.raw_text == "A0B1"
-    assert result.text == "AOB1"
+    assert result.text == "A0B1"
     assert len(result.audit_flags) == 1
     assert result.audit_flags[0]["charIndex"] == 1
-    assert result.pixel_refine_events[0]["action"] == "corrected"
-    assert result.unresolved_ambiguities == []
+    assert result.pixel_refine_events[0]["action"] == "suggested"
+    assert result.pixel_refine_events[0]["suggestedChar"] == "O"
+    assert result.pixel_refine_events[0]["localizationReliability"] == "HEURISTIC"
+    assert result.unresolved_ambiguities == ["0O@1"]
     assert {metric["stage_name"] for metric in metrics} == {
         "field_provider_uncertainty_scan",
         "field_pixel_refine_crop",

@@ -12,6 +12,8 @@ from backlabel_verify_service.application.models import (
     ChunkRefereeDecision,
     CandidateOcrMatrix,
     CroppedBlockImage,
+    DocumentCapturePlan,
+    DocumentFieldCaptureBundle,
     DocumentConsensusBlock,
     DocumentBlock,
     FieldAgentExecution,
@@ -19,8 +21,10 @@ from backlabel_verify_service.application.models import (
     GlyphRefineResult,
     GlyphWindow,
     LosslessCropResult,
+    ParsedOutlineEvidence,
     ParsedDocument,
     PlannedChunk,
+    PreparedFieldCapture,
     PreparedSourceDocument,
     PromptManifestEntry,
     ProviderRegionOcrResult,
@@ -38,10 +42,14 @@ from backlabel_verify_service.domain.models import (
     ArtifactStoragePointer,
     BoundingBox,
     ExpectedField,
+    ExpectedFieldInput,
     OcrProviderResult,
     PipelineProfile,
     RecognizedTextLine,
     TextPostProcessResult,
+    VisualVerificationResult,
+    VisualFieldEvidence,
+    VisualEvidenceLevel,
 )
 
 
@@ -74,6 +82,10 @@ class BlockCropError(RuntimeError):
     pass
 
 
+class JobQueueSaturatedError(RuntimeError):
+    pass
+
+
 class SourceDocumentPreprocessor(Protocol):
     async def preprocess(
         self,
@@ -103,6 +115,52 @@ class ArtifactIndexRepository(Protocol):
 class ArtifactContentStore(Protocol):
     async def put_bytes(self, *, task_id: str, artifact_id: str, content: bytes, content_type: str) -> ArtifactStoragePointer: ...
     async def get_bytes(self, storage_key: str) -> bytes | None: ...
+    async def get_bytes_by_uri(self, storage_uri: str) -> bytes | None: ...
+
+
+class VisualEvidenceService(Protocol):
+    provider_name: str
+
+    async def assess(
+        self,
+        *,
+        image_bytes: bytes,
+        expected_fields: list[ExpectedFieldInput],
+        verification_result: object,
+        layout_evidence_bytes: bytes | None,
+    ) -> tuple[VisualVerificationResult, bytes | None]: ...
+
+    def render_unknown_glyph_contact_sheet(
+        self,
+        *,
+        image_bytes: bytes,
+        visual_evidence: VisualVerificationResult,
+    ) -> bytes | None: ...
+
+
+class OutlineSidecarParser(Protocol):
+    def parse(self, payload: bytes | None, *, image_bytes: bytes) -> ParsedOutlineEvidence: ...
+
+
+class OutlineEvidenceVerifier(Protocol):
+    def verify(
+        self,
+        *,
+        expected_fields: list[ExpectedFieldInput],
+        layout: ParsedOutlineEvidence,
+        evidence_level: VisualEvidenceLevel,
+    ) -> list[VisualFieldEvidence]: ...
+
+
+class VisualEvidenceOverlayRenderer(Protocol):
+    def render_overlay(self, *, image_bytes: bytes, fields: list[VisualFieldEvidence]) -> bytes | None: ...
+
+    def render_unknown_glyph_contact_sheet(
+        self,
+        *,
+        image_bytes: bytes,
+        visual_evidence: VisualVerificationResult,
+    ) -> bytes | None: ...
 
 
 class JobDispatcher(Protocol):
@@ -154,6 +212,19 @@ class RegionDetector(Protocol):
         max_candidates: int,
         attempt_index: int,
     ) -> list[RegionCandidate]: ...
+
+
+class DocumentRegionPlanner(Protocol):
+    provider_name: str
+
+    async def plan(
+        self,
+        *,
+        field_plans: list[AgentFieldPlan],
+        image_bytes: bytes,
+        image_mime_type: str,
+        max_candidates: int,
+    ) -> DocumentCapturePlan: ...
 
 
 class LosslessRegionCropper(Protocol):
@@ -229,13 +300,23 @@ class ConsensusJudge(Protocol):
     def decide(self, *, block_id: str, candidates: list[object]) -> object: ...
 
 
+class DocumentFieldCaptureRuntime(Protocol):
+    async def prepare_document(
+        self,
+        *,
+        field_plans: list[AgentFieldPlan],
+        image_bytes: bytes,
+        image_mime_type: str,
+        trace_id: str,
+        debug: bool,
+    ) -> DocumentFieldCaptureBundle: ...
+
+
 class FieldWorkflowRuntime(Protocol):
     async def run_field(
         self,
         *,
-        field_plan: AgentFieldPlan,
-        image_bytes: bytes,
-        image_mime_type: str,
+        field_capture: PreparedFieldCapture,
         trace_id: str,
         debug: bool,
     ) -> FieldAgentExecution: ...
@@ -289,6 +370,13 @@ class PipelineRunner(Protocol):
 class TelemetryRecorder(Protocol):
     def record_event(self, name: str, **payload: object) -> None: ...
     def record_task_queued(self, *, pipeline_profile: str, status: str) -> None: ...
+    def record_task_queue_state(
+        self,
+        *,
+        pipeline_profile: str,
+        queue_depth: int,
+        rejected_count: int,
+    ) -> None: ...
     def record_task_finished(self, *, pipeline_profile: str, status: str, total_duration_ms: float) -> None: ...
     def record_provider_stage(
         self,

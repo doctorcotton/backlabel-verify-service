@@ -523,7 +523,9 @@ async def test_openai_compatible_vision_model_client_logs_vllm_output(caplog, mo
 
     assert response.output_text == '{"text":"净含量：600mL","confidence":0.97}'
     assert "vllm_output provider=vllm_a model=mock-vllm-model" in caplog.text
-    assert 'output_text={"text":"净含量：600mL","confidence":0.97}' in caplog.text
+    assert "output_length=38" in caplog.text
+    assert "output_sha256=" in caplog.text
+    assert "净含量：600mL" not in caplog.text
 
 
 async def test_openai_compatible_vision_model_client_retries_without_logprobs_when_provider_rejects_it(monkeypatch) -> None:

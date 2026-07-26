@@ -27,6 +27,7 @@ from backlabel_verify_service.application.ports import (
     ArtifactIndexRepository,
     ExpectedFieldProvider,
     JobDispatcher,
+    JobQueueSaturatedError,
     StructuredDocumentParseError,
     StructuredDocumentParser,
     SourceDocumentPreprocessError,
@@ -184,6 +185,8 @@ class VerifyDocumentUseCase:
         file_bytes: bytes,
         content_type: str | None,
         expected_fields: list[ExpectedFieldInput],
+        expected_full_text: str | None,
+        layout_evidence_bytes: bytes | None = None,
         document_id: str | None,
         template_id: str | None,
         debug: bool,
@@ -200,9 +203,15 @@ class VerifyDocumentUseCase:
             status=TaskStatus.PENDING,
             task_kind=TaskKind.VERIFICATION,
             expected_fields_input=list(expected_fields),
+            expected_full_text=expected_full_text,
         )
         await self._task_repository.save_task(task)
         task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
+        if layout_evidence_bytes is not None:
+            task.layout_evidence_ref = await self._artifact_persistence.save_layout_evidence(
+                task=task,
+                content=layout_evidence_bytes,
+            )
         task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
         await self._task_repository.update_task(task)
         self.telemetry_recorder.record_event(
@@ -417,6 +426,20 @@ class VerifyDocumentUseCase:
     async def list_artifacts(self, task_id: str) -> list[ArtifactReference]:
         return await self._artifact_index_repository.list_by_task(task_id)
 
+    async def get_artifact_content(self, task_id: str, artifact_id: str) -> tuple[ArtifactReference, bytes] | None:
+        """只允许读取当前任务所属 artifact，防止通过 ID 跨任务取内容。"""
+
+        artifact = next(
+            (item for item in await self._artifact_index_repository.list_by_task(task_id) if item.artifact_id == artifact_id),
+            None,
+        )
+        if artifact is None:
+            return None
+        content = await self._artifact_content_store.get_bytes_by_uri(artifact.storage_uri)
+        if content is None:
+            return None
+        return artifact, content
+
     def list_pipeline_capabilities(self) -> list[dict[str, object]]:
         return self._pipeline_registry.list_capabilities() + list(self._extra_pipeline_capabilities)
 
@@ -538,6 +561,8 @@ class VerifyDocumentUseCase:
                 content_type=task.content_type,
                 source_file_bytes=source_file_bytes,
                 expected_fields=task.expected_fields_input,
+                expected_full_text=task.expected_full_text,
+                layout_evidence_bytes=await self._artifact_persistence.load_layout_evidence(task=task),
                 document_id=task.document_id,
                 debug=task.debug,
                 trace_id=task.trace_id,
@@ -701,7 +726,37 @@ class VerifyDocumentUseCase:
             pipeline_profile=task.pipeline_profile.value,
             status="queued",
         )
-        await self._job_dispatcher.dispatch(task.task_id)
+        try:
+            await self._job_dispatcher.dispatch(task.task_id)
+        except JobQueueSaturatedError:
+            task.status = TaskStatus.FAILED
+            task.finished_at = datetime.now(tz=UTC)
+            task.error = VerificationError(
+                code="task_queue_saturated",
+                message="任务队列已满，请稍后重试",
+                retryable=True,
+            )
+            await self._task_repository.update_task(task)
+            self.telemetry_recorder.record_event(
+                "task_queue_rejected",
+                task_id=task.task_id,
+                trace_id=task.trace_id,
+                pipeline_profile=task.pipeline_profile.value,
+            )
+            self.telemetry_recorder.record_task_queued(
+                pipeline_profile=task.pipeline_profile.value,
+                status="rejected",
+            )
+            self._record_queue_state(task.pipeline_profile.value)
+            raise
+        self._record_queue_state(task.pipeline_profile.value)
+
+    def _record_queue_state(self, pipeline_profile: str) -> None:
+        self.telemetry_recorder.record_task_queue_state(
+            pipeline_profile=pipeline_profile,
+            queue_depth=int(getattr(self._job_dispatcher, "queue_depth", 0)),
+            rejected_count=int(getattr(self._job_dispatcher, "rejected_count", 0)),
+        )
 
     async def _save_source_file(self, *, task: VerificationTask, file_bytes: bytes) -> ArtifactStoragePointer:
         resolved_content_type = self._resolve_content_type(task.content_type)

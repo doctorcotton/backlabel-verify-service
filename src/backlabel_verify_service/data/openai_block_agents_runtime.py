@@ -28,6 +28,7 @@ from backlabel_verify_service.application.ports import (
     VisionModelClient,
 )
 from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
+from backlabel_verify_service.application.provider_ocr_policy import parse_provider_ocr_output
 from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.domain.verification import normalize_text
 
@@ -435,7 +436,7 @@ class OpenAiAgentsBlockWorkflowRuntime:
                             provider_name=decision.selected_provider_name,
                             payload={
                                 "chunkType": decision.chunk_type,
-                                "recognizedText": decision.recognized_text,
+                                "recognizedTextLength": len(decision.recognized_text),
                                 "disagreeingProviders": decision.disagreeing_providers,
                             },
                         )
@@ -557,17 +558,27 @@ class OpenAiAgentsBlockWorkflowRuntime:
                         rationale="provider_failed",
                         normalized_text="",
                         error_message=response.error_message,
+                        provider_tier=getattr(response, "provider_tier", "unknown"),
+                        circuit_state=getattr(response, "circuit_state", "unavailable"),
+                        provider_inflight=getattr(response, "inflight", 0),
+                        provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
+                        provider_wait_ms=getattr(response, "wait_ms", 0.0),
                     )
                 )
                 continue
-            payload = self._parse_provider_output(response.output_text or "")
+            payload = parse_provider_ocr_output(response.output_text or "")
             provider_results.append(
                 ProviderRegionOcrResult(
                     provider_name=response.provider_name,
-                    text=payload["text"],
-                    confidence=float(payload["confidence"]),
-                    rationale=payload["rationale"],
-                    normalized_text=normalize_text(payload["text"]),
+                    text=payload.text,
+                    confidence=payload.confidence,
+                    rationale=payload.rationale,
+                    normalized_text=normalize_text(payload.text),
+                    provider_tier=getattr(response, "provider_tier", "unknown"),
+                    circuit_state=getattr(response, "circuit_state", "unavailable"),
+                    provider_inflight=getattr(response, "inflight", 0),
+                    provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
+                    provider_wait_ms=getattr(response, "wait_ms", 0.0),
                 )
             )
         if task_log_manager is not None:
@@ -583,9 +594,13 @@ class OpenAiAgentsBlockWorkflowRuntime:
                         {
                             "providerName": result.provider_name,
                             "confidence": result.confidence,
-                            "text": result.text,
-                            "rationale": result.rationale,
+                            "textLength": len(result.text),
                             "errorMessage": result.error_message,
+                            "tier": result.provider_tier,
+                            "circuitState": result.circuit_state,
+                            "inflight": result.provider_inflight,
+                            "waitTimeoutCount": result.provider_wait_timeout_count,
+                            "waitMs": result.provider_wait_ms,
                         }
                         for result in provider_results
                     ],
@@ -602,20 +617,6 @@ class OpenAiAgentsBlockWorkflowRuntime:
         if content is None:
             raise RuntimeError(f"chunk artifact content missing for {chunk.chunk_id}")
         return content
-
-    def _parse_provider_output(self, payload_text: str) -> dict[str, Any]:
-        try:
-            payload = json.loads(payload_text)
-        except json.JSONDecodeError as error:
-            raise RuntimeError(f"provider OCR 输出不是合法 JSON: {error}") from error
-        required_keys = {"text", "confidence", "rationale"}
-        if not required_keys.issubset(payload):
-            raise RuntimeError("provider OCR 输出缺少必填字段")
-        return {
-            "text": str(payload["text"]),
-            "confidence": float(payload["confidence"]),
-            "rationale": str(payload["rationale"]),
-        }
 
     def _metric_payload(
         self,
