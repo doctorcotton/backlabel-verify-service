@@ -13,7 +13,6 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-
 _STAGE_LABELS = {
     "source_file": "输入文件",
     "normalize": "文件标准化",

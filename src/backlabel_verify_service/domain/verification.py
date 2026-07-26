@@ -15,17 +15,17 @@ from backlabel_verify_service.domain.models import (
     CanonicalExtractionItem,
     ComparisonRule,
     ExpectedField,
+    FieldVerificationResult,
     RecognizedTextLine,
     VerificationEvidence,
     VerificationItem,
     VerificationMismatchLocation,
     VerificationReport,
+    VerificationResult,
     VerificationStatus,
     VerificationSummary,
     VisualEvidenceStatus,
     VisualVerificationResult,
-    FieldVerificationResult,
-    VerificationResult,
 )
 
 

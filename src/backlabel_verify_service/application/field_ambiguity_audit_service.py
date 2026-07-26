@@ -7,9 +7,13 @@ from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     GlyphWindowReliability,
     ProviderRegionOcrResult,
+    StageMetricRecord,
     TokenLogprob,
 )
-from backlabel_verify_service.application.ports import GlyphPixelRefiner, GlyphWindowLocalizer
+from backlabel_verify_service.application.ports import (
+    GlyphPixelRefiner,
+    GlyphWindowLocalizer,
+)
 
 
 class FieldAmbiguityAuditService:
@@ -52,8 +56,8 @@ class FieldAmbiguityAuditService:
         provider_inflight: int = 0,
         provider_wait_timeout_count: int = 0,
         provider_wait_ms: float = 0.0,
-    ) -> tuple[ProviderRegionOcrResult, list[dict[str, object]]]:
-        metric_payloads: list[dict[str, object]] = []
+    ) -> tuple[ProviderRegionOcrResult, list[StageMetricRecord]]:
+        stage_metrics: list[StageMetricRecord] = []
         scan_started_at = perf_counter()
         flags = self._collect_flags(text=text, token_logprobs=token_logprobs) if self._enabled and supports_logprobs else []
         scan_status = "succeeded"
@@ -61,8 +65,8 @@ class FieldAmbiguityAuditService:
             scan_status = "skipped"
         elif not supports_logprobs:
             scan_status = "skipped"
-        metric_payloads.append(
-            self._metric_payload(
+        stage_metrics.append(
+            StageMetricRecord(
                 stage_name="field_provider_uncertainty_scan",
                 provider_name=provider_name,
                 status=scan_status,
@@ -87,8 +91,8 @@ class FieldAmbiguityAuditService:
         if not flags or refiner is None:
             if flags and refiner is None:
                 unresolved = [self._format_unresolved_item(flag) for flag in flags]
-                return self._replace_result(base_result, unresolved_ambiguities=unresolved), metric_payloads
-            return base_result, metric_payloads
+                return self._replace_result(base_result, unresolved_ambiguities=unresolved), stage_metrics
+            return base_result, stage_metrics
 
         target_indexes = [int(flag["charIndex"]) for flag in flags[: self._max_calls_per_field]]
         crop_started_at = perf_counter()
@@ -99,8 +103,8 @@ class FieldAmbiguityAuditService:
             target_indexes=target_indexes,
             padding_px=self._padding_px,
         )
-        metric_payloads.append(
-            self._metric_payload(
+        stage_metrics.append(
+            StageMetricRecord(
                 stage_name="field_pixel_refine_crop",
                 provider_name=self._glyph_window_localizer.provider_name,
                 status="succeeded",
@@ -153,8 +157,8 @@ class FieldAmbiguityAuditService:
                 trace_id=trace_id,
                 provider_name=provider_name,
             )
-            metric_payloads.append(
-                self._metric_payload(
+            stage_metrics.append(
+                StageMetricRecord(
                     stage_name="field_pixel_refine_decision",
                     provider_name=refiner.provider_name,
                     status="succeeded",
@@ -190,7 +194,7 @@ class FieldAmbiguityAuditService:
             base_result,
             pixel_refine_events=pixel_refine_events,
             unresolved_ambiguities=unresolved_ambiguities,
-        ), metric_payloads
+        ), stage_metrics
 
     def _collect_flags(self, *, text: str, token_logprobs: list[TokenLogprob]) -> list[dict[str, object]]:
         if not text.strip() or not token_logprobs:
@@ -422,24 +426,3 @@ class FieldAmbiguityAuditService:
             provider_wait_timeout_count=result.provider_wait_timeout_count,
             provider_wait_ms=result.provider_wait_ms,
         )
-
-    def _metric_payload(
-        self,
-        *,
-        stage_name: str,
-        provider_name: str,
-        status: str,
-        duration_ms: float,
-        block_id: str | None = None,
-        round_index: int | None = None,
-    ) -> dict[str, object]:
-        return {
-            "stage_name": stage_name,
-            "provider_name": provider_name,
-            "status": status,
-            "duration_ms": duration_ms,
-            "block_id": block_id,
-            "round_index": round_index,
-            "prompt_tokens": None,
-            "completion_tokens": None,
-        }

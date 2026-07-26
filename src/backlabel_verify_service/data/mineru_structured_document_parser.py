@@ -6,7 +6,7 @@ import json
 import os
 import zipfile
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Awaitable, Callable
 
 import httpx
 

@@ -7,7 +7,10 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from backlabel_verify_service.application.models import OutlineUnitEvidence, ParsedOutlineEvidence
+from backlabel_verify_service.application.models import (
+    OutlineUnitEvidence,
+    ParsedOutlineEvidence,
+)
 from backlabel_verify_service.application.ports import (
     OutlineEvidenceVerifier,
     OutlineSidecarParser,
@@ -23,7 +26,6 @@ from backlabel_verify_service.domain.models import (
     VisualFieldEvidence,
     VisualVerificationResult,
 )
-
 
 SUPPORTED_PROFILE = "illustrator-outline/v1"
 SUPPORTED_FINGERPRINT_ALGORITHM = "sha256:outline-canonical-v1"

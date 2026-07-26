@@ -4,7 +4,9 @@ import io
 
 from PIL import Image, ImageDraw
 
-from backlabel_verify_service.data.glyph_window_localizer import ProjectionGlyphWindowLocalizer
+from backlabel_verify_service.data.glyph_window_localizer import (
+    ProjectionGlyphWindowLocalizer,
+)
 
 
 async def test_projection_glyph_window_localizer_uses_projection_when_segment_count_matches() -> None:

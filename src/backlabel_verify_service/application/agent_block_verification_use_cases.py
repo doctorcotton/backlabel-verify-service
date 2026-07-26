@@ -5,9 +5,17 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from time import perf_counter
 
-from backlabel_verify_service.application.block_verification_input_assembler import BlockVerificationInputAssembler
-from backlabel_verify_service.application.models import BlockAgentExecution, build_prompt_manifest_digest
-from backlabel_verify_service.application.pipeline_registry import StageArtifact, StageMetric
+from backlabel_verify_service.application.block_verification_input_assembler import (
+    BlockVerificationInputAssembler,
+)
+from backlabel_verify_service.application.models import (
+    BlockAgentExecution,
+    build_prompt_manifest_digest,
+)
+from backlabel_verify_service.application.pipeline_registry import (
+    StageArtifact,
+    StageMetric,
+)
 from backlabel_verify_service.application.ports import (
     BlockWorkflowRuntime,
     PromptRegistry,
@@ -16,7 +24,6 @@ from backlabel_verify_service.application.ports import (
     TaskLogManagerFactory,
     VisualEvidenceService,
 )
-from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.domain.models import (
     ExpectedFieldInput,
     FieldVerificationResult,
@@ -28,8 +35,8 @@ from backlabel_verify_service.domain.models import (
     VerificationEvidence,
     VerificationMismatchLocation,
     VerificationOverlaySummary,
-    VerificationReviewItem,
     VerificationResult,
+    VerificationReviewItem,
     VerificationStatus,
     VerificationSummary,
     WorkflowStage,
@@ -39,6 +46,10 @@ from backlabel_verify_service.domain.verification import (
     build_character_diffs,
     compare_extractions,
     normalize_text,
+)
+from backlabel_verify_service.observability.langsmith_tracing import (
+    bind_run_metadata,
+    traceable_stage,
 )
 
 
@@ -217,7 +228,7 @@ class AgentBlockOrchestratorUseCase:
             task_log_manager=task_log_manager,
         )
         stage_artifacts.extend(self._build_block_stage_artifacts(execution=block_execution, debug=debug))
-        stage_metrics.extend(self._build_stage_metrics(block_execution.stage_metric_payloads))
+        stage_metrics.extend(block_execution.stage_metrics)
 
         transcription_started_at = perf_counter()
         transcription_result = self._build_transcription_result(
@@ -574,19 +585,6 @@ class AgentBlockOrchestratorUseCase:
                 )
             )
         return artifacts
-
-    def _build_stage_metrics(self, metric_payloads: list[dict[str, object]]) -> list[StageMetric]:
-        return [
-            StageMetric(
-                stage_name=str(payload["stage_name"]),
-                provider_name=str(payload["provider_name"]),
-                status=str(payload["status"]),
-                duration_ms=float(payload["duration_ms"]),
-                block_id=str(payload["block_id"]) if payload.get("block_id") is not None else None,
-                round_index=int(payload["round_index"]) if payload.get("round_index") is not None else None,
-            )
-            for payload in metric_payloads
-        ]
 
     def _build_transcription_result(
         self,

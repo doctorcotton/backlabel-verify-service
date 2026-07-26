@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import io
-import os
 import zipfile
 
 import httpx
 
-from backlabel_verify_service.application.models import BlockCoordinateSpace, BlockImageRef, BlockSource
+from backlabel_verify_service.application.models import (
+    BlockCoordinateSpace,
+    BlockImageRef,
+    BlockSource,
+)
 from backlabel_verify_service.application.ports import StructuredDocumentParseError
-from backlabel_verify_service.data.mineru_structured_document_parser import MineruStructuredDocumentParser
+from backlabel_verify_service.data.mineru_structured_document_parser import (
+    MineruStructuredDocumentParser,
+)
 
 
 class StubPageImageRenderer:

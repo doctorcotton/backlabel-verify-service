@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.data.layout_aware_ocr_provider import LayoutAwareOcrProvider
+from backlabel_verify_service.data.layout_aware_ocr_provider import (
+    LayoutAwareOcrProvider,
+)
 from backlabel_verify_service.data.paddle_ocr_provider import PaddleOcrProvider
 from backlabel_verify_service.domain.models import ComparisonRule, ExpectedField
 from backlabel_verify_service.presentation.api import create_app

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from backlabel_verify_service.application.chunk_decision_service import ChunkDecisionService
+from backlabel_verify_service.application.chunk_decision_service import (
+    ChunkDecisionService,
+)
 from backlabel_verify_service.application.models import SplitChunkArtifact
 from backlabel_verify_service.data.artifact_store import InMemoryArtifactContentStore
 from backlabel_verify_service.data.openai_block_agents_runtime import (

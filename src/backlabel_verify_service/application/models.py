@@ -9,10 +9,12 @@ from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
     BoundingBox,
+    ConsensusStatus,
     ConsensusTranscriptionResult,
     ExpectedFieldInput,
     FieldVerificationResult,
     PipelineProfile,
+    RecognizedTextLine,
     TranscriptionResult,
     VerificationError,
     VerificationReport,
@@ -236,6 +238,18 @@ class VisionModelResponse:
     request_id: str | None = None
 
 
+@dataclass(slots=True, frozen=True)
+class StageMetricRecord:
+    stage_name: str
+    provider_name: str
+    status: str
+    duration_ms: float
+    block_id: str | None = None
+    round_index: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+
 @dataclass(slots=True)
 class DocumentConsensusBlock:
     block_id: str
@@ -243,6 +257,14 @@ class DocumentConsensusBlock:
     bounding_box: BoundingBox
     seed_text: str
     recognized_lines: list[RecognizedTextLine] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class ConsensusDecision:
+    status: ConsensusStatus
+    final_text: str
+    reason: str
+    disagreeing_providers: list[str]
 
 
 @dataclass(slots=True, frozen=True)
@@ -385,7 +407,7 @@ class DocumentCapturePlan:
 class DocumentFieldCaptureBundle:
     plan: DocumentCapturePlan
     prepared_fields: list[PreparedFieldCapture]
-    stage_metric_payloads: list[dict[str, object]] = field(default_factory=list)
+    stage_metrics: list[StageMetricRecord] = field(default_factory=list)
     capture_sheet_png: bytes | None = None
 
 
@@ -434,7 +456,7 @@ class FieldAgentExecution:
     candidate_matrices: list[CandidateOcrMatrix]
     decision: FieldDecisionOutcome
     manager_notes: str | None = None
-    stage_metric_payloads: list[dict[str, object]] = field(default_factory=list)
+    stage_metrics: list[StageMetricRecord] = field(default_factory=list)
 
 
 @dataclass(slots=True, frozen=True)
@@ -507,4 +529,4 @@ class BlockAgentExecution:
     chunk_matrices: list[ChunkOcrMatrix]
     decisions: list[ChunkDecisionOutcome]
     manager_notes: str | None = None
-    stage_metric_payloads: list[dict[str, object]] = field(default_factory=list)
+    stage_metrics: list[StageMetricRecord] = field(default_factory=list)

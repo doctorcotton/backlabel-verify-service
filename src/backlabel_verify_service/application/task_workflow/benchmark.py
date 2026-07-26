@@ -8,7 +8,9 @@ from backlabel_verify_service.application.models import (
     PipelineBenchmarkPipelineResult,
     VerificationBenchmarkResult,
 )
-from backlabel_verify_service.application.pipeline_registry import PipelineNotSupportedError
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineNotSupportedError,
+)
 from backlabel_verify_service.domain.models import (
     ExpectedFieldInput,
     FieldVerificationResult,

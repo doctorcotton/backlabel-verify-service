@@ -1,4 +1,3 @@
-import json
 
 from backlabel_verify_service.application.models import TaskKind
 from backlabel_verify_service.domain.models import ConsensusStatus

@@ -5,9 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from backlabel_verify_service.application.models import VisionModelRequest, VisionModelResponse
+from backlabel_verify_service.application.models import (
+    VisionModelRequest,
+    VisionModelResponse,
+)
 from backlabel_verify_service.data.agent_env_config import resolve_ocr_image_detail
-from backlabel_verify_service.data.cached_vision_model_client import CachedVisionModelClient
+from backlabel_verify_service.data.cached_vision_model_client import (
+    CachedVisionModelClient,
+)
 
 
 class StubVisionClient:

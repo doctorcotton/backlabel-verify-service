@@ -2,8 +2,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from backlabel_verify_service.application.models import BlockOcrHint, ParsedDocument, PlannedDocumentBlock
-from backlabel_verify_service.domain.models import ArtifactStoragePointer, CanonicalExtractionItem, ExpectedField, PipelineProfile
+from backlabel_verify_service.application.models import (
+    BlockOcrHint,
+    ParsedDocument,
+    PlannedDocumentBlock,
+    StageMetricRecord,
+)
+from backlabel_verify_service.domain.models import (
+    ArtifactStoragePointer,
+    CanonicalExtractionItem,
+    ExpectedField,
+    PipelineProfile,
+)
 
 
 @dataclass(slots=True)
@@ -39,16 +49,7 @@ class StageArtifact:
     storage_pointer: ArtifactStoragePointer | None = None
 
 
-@dataclass(slots=True)
-class StageMetric:
-    stage_name: str
-    provider_name: str
-    status: str
-    duration_ms: float
-    block_id: str | None = None
-    round_index: int | None = None
-    prompt_tokens: int | None = None
-    completion_tokens: int | None = None
+StageMetric = StageMetricRecord
 
 
 @dataclass(slots=True)

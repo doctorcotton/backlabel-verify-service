@@ -87,6 +87,9 @@ class ArtifactReference:
     content_type: str
     storage_uri: str
     summary: dict[str, object] = field(default_factory=dict)
+    sha256: str | None = None
+    etag: str | None = None
+    content_length: int | None = None
 
 
 @dataclass(slots=True)
@@ -94,6 +97,8 @@ class ArtifactStoragePointer:
     storage_key: str
     storage_uri: str
     content_length: int
+    sha256: str | None = None
+    etag: str | None = None
 
 
 @dataclass(slots=True)

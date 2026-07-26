@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
-from hashlib import sha256
-
-from backlabel_verify_service.application.models import PromptManifestEntry
-from backlabel_verify_service.application.models import build_prompt_manifest_digest
+from backlabel_verify_service.application.models import (
+    PromptManifestEntry,
+    build_prompt_manifest_digest,
+)
 
 
 def build_manifest_digest(manifest: list[PromptManifestEntry]) -> str:

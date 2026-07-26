@@ -1,21 +1,31 @@
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 
+from PIL import Image
+
+from backlabel_verify_service.application.field_ambiguity_audit_service import (
+    FieldAmbiguityAuditService,
+)
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
+    DocumentCapturePlan,
+    DocumentCapturePlanField,
     FieldDecisionOutcome,
     LosslessCropResult,
     PlannedFieldCapture,
     PreparedFieldCapture,
     RegionCandidate,
 )
-from backlabel_verify_service.application.field_ambiguity_audit_service import FieldAmbiguityAuditService
+from backlabel_verify_service.data.glyph_window_localizer import (
+    ProjectionGlyphWindowLocalizer,
+)
 from backlabel_verify_service.data.openai_agents_runtime import (
     OpenAiAgentsFieldWorkflowRuntime,
+    OpenAiDocumentFieldCaptureRuntime,
     _AgentModelConfig,
 )
-from backlabel_verify_service.data.glyph_window_localizer import ProjectionGlyphWindowLocalizer
 from backlabel_verify_service.domain.models import BoundingBox
 
 
@@ -46,6 +56,37 @@ class StubRegionDetector:
             )
         ]
 
+    async def plan(
+        self,
+        *,
+        field_plans,
+        image_bytes: bytes,
+        image_mime_type: str,
+        max_candidates: int,
+    ) -> DocumentCapturePlan:
+        del image_bytes, image_mime_type, max_candidates
+        candidate = RegionCandidate(
+            candidate_id="primary",
+            bounding_box=BoundingBox(left=20, top=20, width=80, height=30),
+            score=0.98,
+            rationale="主候选",
+        )
+        duplicate = RegionCandidate(
+            candidate_id="duplicate",
+            bounding_box=BoundingBox(left=21, top=20, width=80, height=30),
+            score=0.9,
+            rationale="重复候选",
+        )
+        return DocumentCapturePlan(
+            fields=[
+                DocumentCapturePlanField(
+                    field_key=field_plan.field_key,
+                    candidates=[candidate, duplicate],
+                )
+                for field_plan in field_plans
+            ]
+        )
+
 
 class StubLosslessRegionCropper:
     provider_name = "stub-lossless-cropper"
@@ -66,6 +107,18 @@ class StubLosslessRegionCropper:
             height=40,
             bounding_box=candidate.bounding_box,
         )
+
+
+class FailingLosslessRegionCropper(StubLosslessRegionCropper):
+    async def crop(self, **kwargs) -> LosslessCropResult:
+        del kwargs
+        raise RuntimeError("crop failed")
+
+
+def _png_bytes() -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (240, 120), "white").save(output, format="PNG")
+    return output.getvalue()
 
 
 @dataclass(slots=True)
@@ -184,3 +237,69 @@ async def test_field_runtime_consumes_document_prefetched_capture_without_manage
     assert execution.decision.recognized_text == "配料：饮用水，白砂糖"
     assert [result.provider_name for result in execution.decision.provider_results] == ["kimi"]
     assert execution.manager_notes == "document_capture:prefetched"
+
+
+async def test_document_capture_runtime_builds_typed_metrics_and_deduplicates_candidates() -> None:
+    runtime = OpenAiDocumentFieldCaptureRuntime(
+        prompt_registry=StubPromptRegistry(),
+        document_region_planner=StubRegionDetector(),
+        lossless_region_cropper=StubLosslessRegionCropper(),
+    )
+
+    bundle = await runtime.prepare_document(
+        field_plans=[AgentFieldPlan(field_key="ingredients")],
+        image_bytes=_png_bytes(),
+        image_mime_type="image/png",
+        trace_id="trace_capture",
+        debug=True,
+    )
+
+    assert len(bundle.prepared_fields) == 1
+    assert len(bundle.prepared_fields[0].planned_captures) == 1
+    assert [metric.stage_name for metric in bundle.stage_metrics] == [
+        "document_field_capture_plan",
+        "field_region_crop",
+    ]
+    assert bundle.capture_sheet_png is not None
+
+
+async def test_document_capture_runtime_records_crop_failure_without_crashing() -> None:
+    runtime = OpenAiDocumentFieldCaptureRuntime(
+        prompt_registry=StubPromptRegistry(),
+        document_region_planner=StubRegionDetector(),
+        lossless_region_cropper=FailingLosslessRegionCropper(),
+    )
+
+    bundle = await runtime.prepare_document(
+        field_plans=[AgentFieldPlan(field_key="serial_code")],
+        image_bytes=_png_bytes(),
+        image_mime_type="image/png",
+        trace_id="trace_crop_failure",
+        debug=False,
+    )
+
+    capture = bundle.prepared_fields[0].planned_captures[0]
+    assert capture.crop is None
+    assert capture.crop_error == "crop failed"
+    assert bundle.stage_metrics[-1].status == "failed"
+    assert bundle.capture_sheet_png is None
+
+
+async def test_document_capture_runtime_skips_planner_for_empty_field_list() -> None:
+    runtime = OpenAiDocumentFieldCaptureRuntime(
+        prompt_registry=StubPromptRegistry(),
+        document_region_planner=StubRegionDetector(),
+        lossless_region_cropper=StubLosslessRegionCropper(),
+    )
+
+    bundle = await runtime.prepare_document(
+        field_plans=[],
+        image_bytes=_png_bytes(),
+        image_mime_type="image/png",
+        trace_id="trace_empty",
+        debug=False,
+    )
+
+    assert bundle.plan.fields == []
+    assert bundle.prepared_fields == []
+    assert bundle.stage_metrics == []

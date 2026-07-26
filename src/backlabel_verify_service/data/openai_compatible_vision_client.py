@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
-import hashlib
 import os
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -23,12 +22,23 @@ from backlabel_verify_service.data.agent_env_config import (
     agent_ocr_max_output_tokens,
     resolve_ocr_image_detail,
 )
-from backlabel_verify_service.data.openai_json_compat import ensure_json_prompt_for_dashscope
+from backlabel_verify_service.data.openai_json_compat import (
+    ensure_json_prompt_for_dashscope,
+)
 from backlabel_verify_service.data.vision_image_utils import build_preview_image
-from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
-from backlabel_verify_service.observability.token_usage_collector import record_token_usage
+from backlabel_verify_service.observability.langsmith_tracing import (
+    bind_run_metadata,
+    traceable_stage,
+)
+from backlabel_verify_service.observability.token_usage_collector import (
+    record_token_usage,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _empty_logprobs(_payload: dict[str, object]) -> list[TokenLogprob]:
+    return []
 
 
 class OpenAiCompatibleVisionModelClient:
@@ -101,7 +111,7 @@ class OpenAiCompatibleVisionModelClient:
             payload = self._build_responses_payload(request=request, image_input=image_input)
             endpoint = "/responses"
             extractor = self._extract_output_text
-            logprob_extractor = lambda _: []
+            logprob_extractor = _empty_logprobs
         else:
             raise RuntimeError(f"不支持的 OpenAI 接口模式: {self._api_mode}")
 

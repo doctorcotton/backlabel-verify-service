@@ -6,9 +6,15 @@ from backlabel_verify_service.application.models import (
     PlannedChunk,
     ProviderRegionOcrResult,
     SplitChunkArtifact,
+    StageMetricRecord,
 )
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.domain.models import ArtifactStoragePointer, BoundingBox, ComparisonRule, ExpectedFieldInput
+from backlabel_verify_service.domain.models import (
+    ArtifactStoragePointer,
+    BoundingBox,
+    ComparisonRule,
+    ExpectedFieldInput,
+)
 
 
 class StubBlockWorkflowRuntime:
@@ -119,31 +125,10 @@ class StubBlockWorkflowRuntime:
             chunk_matrices=chunk_matrices,
             decisions=decisions,
             manager_notes="manager-finished",
-            stage_metric_payloads=[
-                {
-                    "stage_name": "page_layout_plan",
-                    "provider_name": "block-manager-agent",
-                    "status": "succeeded",
-                    "duration_ms": 3.0,
-                    "block_id": None,
-                    "round_index": None,
-                },
-                {
-                    "stage_name": "block_split_execute",
-                    "provider_name": "pillow-block-split-executor",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": None,
-                    "round_index": None,
-                },
-                {
-                    "stage_name": "block_region_ocr",
-                    "provider_name": "vllm_a",
-                    "status": "succeeded",
-                    "duration_ms": 5.0,
-                    "block_id": self.chunk_id,
-                    "round_index": None,
-                },
+            stage_metrics=[
+                StageMetricRecord("page_layout_plan", "block-manager-agent", "succeeded", 3.0),
+                StageMetricRecord("block_split_execute", "pillow-block-split-executor", "succeeded", 1.0),
+                StageMetricRecord("block_region_ocr", "vllm_a", "succeeded", 5.0, block_id=self.chunk_id),
             ],
         )
 
@@ -310,7 +295,7 @@ async def test_agent_block_verification_task_reuses_split_chunk_storage_uri_with
             chunk_matrices=[ChunkOcrMatrix(chunk=split_chunk, provider_results=execution.chunk_matrices[0].provider_results)],
             decisions=execution.decisions,
             manager_notes=execution.manager_notes,
-            stage_metric_payloads=execution.stage_metric_payloads,
+            stage_metrics=execution.stage_metrics,
         )
 
     runtime.run_document = run_document_with_stored_chunk  # type: ignore[method-assign]

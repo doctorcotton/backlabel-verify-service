@@ -1,16 +1,31 @@
 from __future__ import annotations
 
-import asyncio
 import io
 import json
 from dataclasses import dataclass
 from time import perf_counter
 
-from backlabel_verify_service.application.models import DocumentConsensusBlock, PreparedSourceDocument, VisionModelRequest
-from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
-from backlabel_verify_service.application.pipeline_registry import PipelineContext, StageArtifact, StageMetric
-from backlabel_verify_service.application.ports import ConsensusBlockSegmenter, OcrProvider, SourceDocumentPreprocessError, SourceDocumentPreprocessor, VisionModelClient
-from backlabel_verify_service.data.consensus_judge import ConsensusDecision, ConsensusJudge
+from backlabel_verify_service.application.models import (
+    DocumentConsensusBlock,
+    PreparedSourceDocument,
+    VisionModelRequest,
+)
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineContext,
+    StageArtifact,
+    StageMetric,
+)
+from backlabel_verify_service.application.ports import (
+    ConsensusBlockSegmenter,
+    ConsensusJudge,
+    OcrProvider,
+    SourceDocumentPreprocessError,
+    SourceDocumentPreprocessor,
+    VisionModelClient,
+)
+from backlabel_verify_service.application.provider_fanout_service import (
+    ProviderFanoutService,
+)
 from backlabel_verify_service.domain.models import (
     BoundingBox,
     ConsensusBlock,
@@ -20,7 +35,6 @@ from backlabel_verify_service.domain.models import (
     ConsensusTranscriptionResult,
     ConsensusTranscriptionSummary,
     PipelineProfile,
-    RecognizedTextLine,
     WorkflowStage,
 )
 
@@ -51,14 +65,14 @@ class ConsensusTranscribeDocumentUseCase:
         ocr_provider: OcrProvider,
         block_segmenter: ConsensusBlockSegmenter,
         vision_clients: list[VisionModelClient],
-        consensus_judge: ConsensusJudge | None = None,
+        consensus_judge: ConsensusJudge,
         provider_fanout_service: ProviderFanoutService | None = None,
     ) -> None:
         self._source_document_preprocessor = source_document_preprocessor
         self._ocr_provider = ocr_provider
         self._block_segmenter = block_segmenter
         self._vision_clients = list(vision_clients)
-        self._consensus_judge = consensus_judge or ConsensusJudge()
+        self._consensus_judge = consensus_judge
         self._provider_fanout_service = provider_fanout_service or ProviderFanoutService()
 
     async def execute(

@@ -10,7 +10,11 @@ from statistics import mean
 from backlabel_verify_service.application.models import BlockOcrHint
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
 from backlabel_verify_service.application.ports import OcrProvider
-from backlabel_verify_service.domain.models import BoundingBox, OcrProviderResult, RecognizedTextLine
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    OcrProviderResult,
+    RecognizedTextLine,
+)
 
 
 class AdaptiveBlockOcrProvider:
@@ -75,7 +79,7 @@ class AdaptiveBlockOcrProvider:
         mineru_text = self._extract_mineru_text(hint)
 
         try:
-            from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+            from PIL import Image
         except ImportError:
             return self._append_mineru_prior(
                 [_ImageCandidate(route_name="original", image_bytes=context.file_bytes)],
@@ -271,11 +275,6 @@ class AdaptiveBlockOcrProvider:
         zone: "_ProtectedZoneCandidate",
     ) -> "_ProtectedZoneResult | None":
         if zone.analysis_image is None:
-            return None
-
-        try:
-            from PIL import Image
-        except ImportError:
             return None
 
         component_boxes = self._detect_barcode_digit_components(zone.analysis_image)

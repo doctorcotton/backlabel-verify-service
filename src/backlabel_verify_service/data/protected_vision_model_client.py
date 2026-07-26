@@ -4,7 +4,10 @@ import asyncio
 import json
 from time import monotonic
 
-from backlabel_verify_service.application.models import VisionModelRequest, VisionModelResponse
+from backlabel_verify_service.application.models import (
+    VisionModelRequest,
+    VisionModelResponse,
+)
 from backlabel_verify_service.application.ports import VisionModelClient
 
 

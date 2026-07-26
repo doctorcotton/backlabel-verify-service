@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.data.svg_contract_ocr_provider import SvgContractAwareOcrProvider
-from backlabel_verify_service.domain.models import ComparisonRule, ExpectedField, PipelineProfile
+from backlabel_verify_service.data.svg_contract_ocr_provider import (
+    SvgContractAwareOcrProvider,
+)
+from backlabel_verify_service.domain.models import (
+    ComparisonRule,
+    ExpectedField,
+    PipelineProfile,
+)
 
 
 class StubFallbackOcrProvider:
@@ -14,7 +20,7 @@ class StubFallbackOcrProvider:
 
     async def recognize(self, context: PipelineContext):
         self.calls += 1
-        result_cls = getattr(__import__("backlabel_verify_service.domain.models", fromlist=["OcrProviderResult"]), "OcrProviderResult")
+        result_cls = __import__("backlabel_verify_service.domain.models", fromlist=["OcrProviderResult"]).OcrProviderResult
         return result_cls(lines=[], artifact_json="{}", summary={"modelProfile": self.model_profile, "lineCount": 0, "avgConfidence": 0.0})
 
 

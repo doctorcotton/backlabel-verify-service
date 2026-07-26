@@ -13,9 +13,14 @@ from backlabel_verify_service.application.models import (
     PreparedFieldCapture,
     ProviderRegionOcrResult,
     RegionCandidate,
+    StageMetricRecord,
 )
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedFieldInput
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    ComparisonRule,
+    ExpectedFieldInput,
+)
 
 
 class StubDocumentFieldCaptureRuntime:
@@ -53,15 +58,8 @@ class StubDocumentFieldCaptureRuntime:
                     planned_captures=[PlannedFieldCapture(candidate=candidate, crop=crop)],
                 )
             ],
-            stage_metric_payloads=[
-                {
-                    "stage_name": "document_field_capture_plan",
-                    "provider_name": "document-field-capture-planner",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": None,
-                    "round_index": None,
-                }
+            stage_metrics=[
+                StageMetricRecord("document_field_capture_plan", "document-field-capture-planner", "succeeded", 1.0)
             ],
             capture_sheet_png=b"sheet-bytes",
         )

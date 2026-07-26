@@ -1,13 +1,36 @@
 from __future__ import annotations
+
 import json
 from dataclasses import replace
 from time import perf_counter
 
-from backlabel_verify_service.application.models import BlockOcrHint, BlockPlanAction, CroppedBlockImage, ParsedDocument, PlannedDocumentBlock
-from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineRunResult, StageArtifact, StageMetric
-from backlabel_verify_service.application.ports import BlockCropper, OcrProvider, TextPostProcessor
-from backlabel_verify_service.domain.models import BoundingBox, CanonicalExtractionItem, PipelineProfile, RecognizedTextLine
-from backlabel_verify_service.domain.verification import project_text_lines_to_extractions
+from backlabel_verify_service.application.models import (
+    BlockOcrHint,
+    BlockPlanAction,
+    CroppedBlockImage,
+    ParsedDocument,
+    PlannedDocumentBlock,
+)
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineContext,
+    PipelineRunResult,
+    StageArtifact,
+    StageMetric,
+)
+from backlabel_verify_service.application.ports import (
+    BlockCropper,
+    OcrProvider,
+    TextPostProcessor,
+)
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    CanonicalExtractionItem,
+    PipelineProfile,
+    RecognizedTextLine,
+)
+from backlabel_verify_service.domain.verification import (
+    project_text_lines_to_extractions,
+)
 
 BLOCK_TEXT_CONFIDENCE_THRESHOLD = 0.85
 

@@ -1,7 +1,19 @@
-from backlabel_verify_service.application.models import BlockCoordinateSpace, BlockImageRef, BlockSource, DocumentBlock, ParsedDocument, ParsedPage
-from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedField, PipelineProfile
 import backlabel_verify_service.data.pipeline_runners as pipeline_runners
+from backlabel_verify_service.application.models import (
+    BlockCoordinateSpace,
+    BlockImageRef,
+    BlockSource,
+    DocumentBlock,
+    ParsedDocument,
+    ParsedPage,
+)
+from backlabel_verify_service.application.pipeline_registry import PipelineContext
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    ComparisonRule,
+    ExpectedField,
+    PipelineProfile,
+)
 
 
 class StubOcrProvider:
@@ -16,8 +28,8 @@ class StubOcrProvider:
     async def recognize(self, context: PipelineContext):
         self.calls += 1
         self.last_context = context
-        recognized_text_line_cls = getattr(__import__("backlabel_verify_service.domain.models", fromlist=["RecognizedTextLine"]), "RecognizedTextLine")
-        ocr_result_cls = getattr(__import__("backlabel_verify_service.domain.models", fromlist=["OcrProviderResult"]), "OcrProviderResult")
+        recognized_text_line_cls = __import__("backlabel_verify_service.domain.models", fromlist=["RecognizedTextLine"]).RecognizedTextLine
+        ocr_result_cls = __import__("backlabel_verify_service.domain.models", fromlist=["OcrProviderResult"]).OcrProviderResult
         return ocr_result_cls(
             lines=[
                 recognized_text_line_cls(
@@ -45,10 +57,7 @@ class StubBlockOcrProvider(StubOcrProvider):
 class StubAdaptiveBlockOcrProvider(StubBlockOcrProvider):
     async def recognize(self, context: PipelineContext):
         result = await super().recognize(context)
-        recognized_text_line_cls = getattr(
-            __import__("backlabel_verify_service.domain.models", fromlist=["RecognizedTextLine"]),
-            "RecognizedTextLine",
-        )
+        recognized_text_line_cls = __import__("backlabel_verify_service.domain.models", fromlist=["RecognizedTextLine"]).RecognizedTextLine
         result.lines.append(
             recognized_text_line_cls(
                 text="6937003766315",
@@ -99,7 +108,7 @@ class StubTextPostProcessor:
                 "recognized_line_count": len(recognized_lines),
             }
         )
-        result_cls = getattr(__import__("backlabel_verify_service.domain.models", fromlist=["TextPostProcessResult"]), "TextPostProcessResult")
+        result_cls = __import__("backlabel_verify_service.domain.models", fromlist=["TextPostProcessResult"]).TextPostProcessResult
         return result_cls(
             text=ocr_text.replace("唐", "糖"),
             confidence=0.98,
@@ -140,10 +149,7 @@ class StubBlockCropper:
 
     async def crop(self, *, page_image: BlockImageRef, block: DocumentBlock):
         self.calls.append(block.block_id)
-        cropped_cls = getattr(
-            __import__("backlabel_verify_service.application.models", fromlist=["CroppedBlockImage"]),
-            "CroppedBlockImage",
-        )
+        cropped_cls = __import__("backlabel_verify_service.application.models", fromlist=["CroppedBlockImage"]).CroppedBlockImage
         return cropped_cls(
             block_id=block.block_id,
             page_number=page_image.page_number,
@@ -186,10 +192,7 @@ def _build_parsed_document(*, text: str, confidence: float | None, block_type: s
                 reading_order=1,
                 source=BlockSource.MINERU,
                 coordinate_space=BlockCoordinateSpace.PIXEL,
-                confidence=None if confidence is None else getattr(
-                    __import__("backlabel_verify_service.application.models", fromlist=["BlockConfidence"]),
-                    "BlockConfidence",
-                )(text=confidence),
+                confidence=None if confidence is None else __import__("backlabel_verify_service.application.models", fromlist=["BlockConfidence"]).BlockConfidence(text=confidence),
             )
         ],
         raw_summary={"blockCount": 1, "pageCount": 1},

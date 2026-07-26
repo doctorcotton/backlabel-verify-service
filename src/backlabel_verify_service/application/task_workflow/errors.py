@@ -1,7 +1,12 @@
 from __future__ import annotations
 
-from backlabel_verify_service.application.ports import SourceDocumentPreprocessError, StructuredDocumentParseError
-from backlabel_verify_service.application.pipeline_registry import PipelineNotSupportedError
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineNotSupportedError,
+)
+from backlabel_verify_service.application.ports import (
+    SourceDocumentPreprocessError,
+    StructuredDocumentParseError,
+)
 from backlabel_verify_service.domain.models import VerificationError
 
 

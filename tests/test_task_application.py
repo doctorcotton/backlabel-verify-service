@@ -1,7 +1,17 @@
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.data.agent_provider_registry import AgentOcrProviderRegistry
-from backlabel_verify_service.domain.models import ComparisonRule, ExpectedFieldInput, PipelineProfile
-from tests.support import RecordingExpectedFieldProvider, StubFieldWorkflowRuntime, build_test_service
+from backlabel_verify_service.data.agent_provider_registry import (
+    AgentOcrProviderRegistry,
+)
+from backlabel_verify_service.domain.models import (
+    ComparisonRule,
+    ExpectedFieldInput,
+    PipelineProfile,
+)
+from tests.support import (
+    RecordingExpectedFieldProvider,
+    StubFieldWorkflowRuntime,
+    build_test_service,
+)
 
 
 async def test_build_default_only_exposes_agent_block_vlm_capability() -> None:

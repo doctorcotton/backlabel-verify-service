@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-import json
 import hashlib
-import pytest
+import json
 
+import pytest
 from PIL import Image
 
-from backlabel_verify_service.data.visual_evidence_service import OutlineStructureVisualEvidenceService
 from backlabel_verify_service.data.glyph_dictionary import GlyphDictionary
+from backlabel_verify_service.data.visual_evidence_service import (
+    OutlineStructureVisualEvidenceService,
+)
 from backlabel_verify_service.domain.models import (
     ExpectedFieldInput,
     FieldVerificationResult,

@@ -1,5 +1,9 @@
 from backlabel_verify_service.data.consensus_judge import ConsensusJudge
-from backlabel_verify_service.domain.models import BoundingBox, ConsensusCandidate, ConsensusStatus
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    ConsensusCandidate,
+    ConsensusStatus,
+)
 
 
 def test_consensus_judge_returns_agreed_for_normalized_match() -> None:

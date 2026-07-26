@@ -6,24 +6,22 @@ from typing import Protocol
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     BlockAgentExecution,
-    BlockPlan,
     BlockImageRef,
-    ChunkOcrMatrix,
-    ChunkRefereeDecision,
+    BlockPlan,
     CandidateOcrMatrix,
+    ChunkRefereeDecision,
+    ConsensusDecision,
     CroppedBlockImage,
-    DocumentCapturePlan,
-    DocumentFieldCaptureBundle,
-    DocumentConsensusBlock,
     DocumentBlock,
+    DocumentCapturePlan,
+    DocumentConsensusBlock,
+    DocumentFieldCaptureBundle,
     FieldAgentExecution,
-    FieldDecisionOutcome,
     GlyphRefineResult,
     GlyphWindow,
     LosslessCropResult,
-    ParsedOutlineEvidence,
     ParsedDocument,
-    PlannedChunk,
+    ParsedOutlineEvidence,
     PreparedFieldCapture,
     PreparedSourceDocument,
     PromptManifestEntry,
@@ -36,20 +34,24 @@ from backlabel_verify_service.application.models import (
     VisionModelRequest,
     VisionModelResponse,
 )
-from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineRunResult
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineContext,
+    PipelineRunResult,
+)
 from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
     BoundingBox,
+    ConsensusCandidate,
     ExpectedField,
     ExpectedFieldInput,
     OcrProviderResult,
     PipelineProfile,
     RecognizedTextLine,
     TextPostProcessResult,
-    VisualVerificationResult,
-    VisualFieldEvidence,
     VisualEvidenceLevel,
+    VisualFieldEvidence,
+    VisualVerificationResult,
 )
 
 
@@ -297,7 +299,13 @@ class ConsensusBlockSegmenter(Protocol):
 
 class ConsensusJudge(Protocol):
     def normalize_text(self, value: str) -> str: ...
-    def decide(self, *, block_id: str, candidates: list[object]) -> object: ...
+
+    def decide(
+        self,
+        *,
+        block_id: str,
+        candidates: list[ConsensusCandidate],
+    ) -> ConsensusDecision: ...
 
 
 class DocumentFieldCaptureRuntime(Protocol):

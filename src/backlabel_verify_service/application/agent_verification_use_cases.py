@@ -7,10 +7,13 @@ from time import perf_counter
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     FieldAgentExecution,
-    build_prompt_manifest_digest,
     TranscriptionResult,
+    build_prompt_manifest_digest,
 )
-from backlabel_verify_service.application.pipeline_registry import StageArtifact, StageMetric
+from backlabel_verify_service.application.pipeline_registry import (
+    StageArtifact,
+    StageMetric,
+)
 from backlabel_verify_service.application.ports import (
     DocumentFieldCaptureRuntime,
     FieldWorkflowRuntime,
@@ -18,7 +21,6 @@ from backlabel_verify_service.application.ports import (
     SourceDocumentPreprocessError,
     SourceDocumentPreprocessor,
 )
-from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.domain.models import (
     BoundingBox,
     CanonicalExtractionItem,
@@ -33,10 +35,13 @@ from backlabel_verify_service.domain.models import (
     VerificationEvidence,
     VerificationResult,
     VerificationSummary,
-    VerificationStatus,
     WorkflowStage,
 )
 from backlabel_verify_service.domain.verification import compare_extractions
+from backlabel_verify_service.observability.langsmith_tracing import (
+    bind_run_metadata,
+    traceable_stage,
+)
 
 
 @dataclass(slots=True)
@@ -197,7 +202,7 @@ class AgentOrchestratorUseCase:
                 debug=debug,
             )
         )
-        stage_metrics.extend(self._build_stage_metrics(document_capture_result.stage_metric_payloads))
+        stage_metrics.extend(document_capture_result.stage_metrics)
 
         field_executions: list[FieldAgentExecution] = []
         for field_capture in document_capture_result.prepared_fields:
@@ -208,7 +213,7 @@ class AgentOrchestratorUseCase:
             )
             field_executions.append(execution)
             stage_artifacts.extend(self._build_field_stage_artifacts(execution=execution, debug=debug))
-            stage_metrics.extend(self._build_stage_metrics(execution.stage_metric_payloads))
+            stage_metrics.extend(execution.stage_metrics)
 
         transcription_started_at = perf_counter()
         transcription_result = self._build_transcription_result(
@@ -456,21 +461,6 @@ class AgentOrchestratorUseCase:
             )
         )
         return artifacts
-
-    def _build_stage_metrics(self, metric_payloads: list[dict[str, object]]) -> list[StageMetric]:
-        return [
-            StageMetric(
-                stage_name=str(payload["stage_name"]),
-                provider_name=str(payload["provider_name"]),
-                status=str(payload["status"]),
-                duration_ms=float(payload["duration_ms"]),
-                block_id=str(payload["block_id"]) if payload.get("block_id") is not None else None,
-                round_index=int(payload["round_index"]) if payload.get("round_index") is not None else None,
-                prompt_tokens=int(payload["prompt_tokens"]) if payload.get("prompt_tokens") is not None else None,
-                completion_tokens=int(payload["completion_tokens"]) if payload.get("completion_tokens") is not None else None,
-            )
-            for payload in metric_payloads
-        ]
 
     def _build_transcription_result(
         self,

@@ -4,8 +4,13 @@ import asyncio
 
 import pytest
 
-from backlabel_verify_service.application.models import VisionModelRequest, VisionModelResponse
-from backlabel_verify_service.data.protected_vision_model_client import ProtectedVisionModelClient
+from backlabel_verify_service.application.models import (
+    VisionModelRequest,
+    VisionModelResponse,
+)
+from backlabel_verify_service.data.protected_vision_model_client import (
+    ProtectedVisionModelClient,
+)
 
 
 def _request() -> VisionModelRequest:

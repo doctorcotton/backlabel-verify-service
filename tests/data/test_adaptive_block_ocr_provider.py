@@ -5,8 +5,15 @@ from PIL import Image, ImageDraw
 
 from backlabel_verify_service.application.models import BlockOcrHint, BlockTextSpan
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.data.adaptive_block_ocr_provider import AdaptiveBlockOcrProvider
-from backlabel_verify_service.domain.models import BoundingBox, OcrProviderResult, PipelineProfile, RecognizedTextLine
+from backlabel_verify_service.data.adaptive_block_ocr_provider import (
+    AdaptiveBlockOcrProvider,
+)
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    OcrProviderResult,
+    PipelineProfile,
+    RecognizedTextLine,
+)
 
 
 class StubBaseBlockOcrProvider:

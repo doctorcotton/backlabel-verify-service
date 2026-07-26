@@ -5,7 +5,11 @@ from dataclasses import replace
 
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
 from backlabel_verify_service.application.ports import OcrProvider
-from backlabel_verify_service.domain.models import BoundingBox, OcrProviderResult, RecognizedTextLine
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    OcrProviderResult,
+    RecognizedTextLine,
+)
 
 
 class LayoutAwareOcrProvider:

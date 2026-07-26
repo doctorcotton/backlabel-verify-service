@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from backlabel_verify_service.data.agent_env_config import (
     agent_detect_max_side,
-    agent_max_ocr_candidates,
     eval_benchmark_concurrency,
-    resolve_ocr_image_detail,
 )
 from backlabel_verify_service.data.vision_image_utils import build_preview_image
 
@@ -14,14 +12,15 @@ def test_agent_detect_max_side_reads_env(monkeypatch) -> None:
     assert agent_detect_max_side() == 1500.0
 
 
-def test_eval_benchmark_concurrency_defaults_to_one(monkeypatch) -> None:
+def test_eval_benchmark_concurrency_defaults_to_three(monkeypatch) -> None:
     monkeypatch.delenv("EVAL_BENCHMARK_CONCURRENCY", raising=False)
-    assert eval_benchmark_concurrency() == 1
+    assert eval_benchmark_concurrency() == 3
 
 
 def test_build_preview_image_scales_large_png() -> None:
-    from PIL import Image
     import io
+
+    from PIL import Image
 
     image = Image.new("RGB", (4000, 2000), color=(255, 255, 255))
     buffer = io.BytesIO()

@@ -1,23 +1,23 @@
 from __future__ import annotations
 
-import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from backlabel_verify_service.application.ports import VisionModelClient
 from backlabel_verify_service.data.agent_env_config import agent_ocr_cache_dir
-from backlabel_verify_service.data.cached_vision_model_client import CachedVisionModelClient
-from backlabel_verify_service.data.consensus_provider_registry import (
-    DEFAULT_KIMI_BASE_URL,
-    DEFAULT_KIMI_MODEL,
-    DEFAULT_OPENAI_BASE_URL,
-    DEFAULT_OPENAI_MODEL,
-    DEFAULT_QWEN_BASE_URL,
-    DEFAULT_QWEN_MODEL,
+from backlabel_verify_service.data.agent_runtime_settings import (
+    AgentRuntimeSettings,
+    load_agent_runtime_settings,
 )
-from backlabel_verify_service.data.openai_compatible_vision_client import OpenAiCompatibleVisionModelClient
-from backlabel_verify_service.data.protected_vision_model_client import ProtectedVisionModelClient
+from backlabel_verify_service.data.cached_vision_model_client import (
+    CachedVisionModelClient,
+)
+from backlabel_verify_service.data.openai_compatible_vision_client import (
+    OpenAiCompatibleVisionModelClient,
+)
+from backlabel_verify_service.data.protected_vision_model_client import (
+    ProtectedVisionModelClient,
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -39,7 +39,13 @@ class AgentProviderSpec:
 
 
 class AgentOcrProviderRegistry:
-    def __init__(self, clients: list[VisionModelClient] | None = None) -> None:
+    def __init__(
+        self,
+        clients: list[VisionModelClient] | None = None,
+        *,
+        settings: AgentRuntimeSettings | None = None,
+    ) -> None:
+        self._settings = settings or load_agent_runtime_settings()
         self._clients = list(clients or self._build_default_clients())
 
     def list_clients(self) -> list[VisionModelClient]:
@@ -83,85 +89,26 @@ class AgentOcrProviderRegistry:
         return clients
 
     def _load_specs(self) -> list[AgentProviderSpec]:
-        raw_specs = os.getenv("AGENT_OCR_PROVIDER_SPECS", "").strip()
-        if raw_specs:
-            payload = json.loads(raw_specs)
-            if not isinstance(payload, list) or not payload:
-                raise RuntimeError("AGENT_OCR_PROVIDER_SPECS 必须是非空数组")
-            specs = [
-                AgentProviderSpec(
-                    name=str(item["name"]),
-                    base_url=str(item["baseUrl"]),
-                    api_key=None if "apiKey" not in item else str(item["apiKey"]),
-                    model=str(item["model"]),
-                    api_mode=str(item.get("apiMode", "chat_completions")),
-                    image_input_mode=str(item.get("imageInputMode", "data_url")),
-                    tier=str(item.get("tier", "primary" if index == 0 else "secondary")),
-                    priority=int(item.get("priority", index)),
-                    max_concurrency=int(item.get("maxConcurrency", 1)),
-                    max_image_side=int(item.get("maxImageSide", 2048)),
-                    supports_image_detail=bool(item.get("supportsImageDetail", False)),
-                    structured_output_mode=str(item.get("structuredOutputMode", "json_schema")),
-                    circuit_failure_threshold=int(item.get("circuitFailureThreshold", 5)),
-                    circuit_cooldown_seconds=float(item.get("circuitCooldownSeconds", 30)),
-                )
-                for index, item in enumerate(payload)
-            ]
-            self._validate_specs(specs)
-            return specs
-
-        openai_base_url = os.getenv("OPENAI_BASE_URL", DEFAULT_OPENAI_BASE_URL)
-        openai_api_key = os.getenv("OPENAI_API_KEY", "")
-        openai_model = os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL)
         specs = [
             AgentProviderSpec(
-                name="vllm_a",
-                base_url=os.getenv("AGENT_OCR_PRIMARY_BASE_URL", openai_base_url),
-                api_key=os.getenv("AGENT_OCR_PRIMARY_API_KEY", openai_api_key),
-                model=os.getenv("AGENT_OCR_PRIMARY_MODEL", openai_model),
-                api_mode=os.getenv("AGENT_OCR_PRIMARY_API_MODE", "chat_completions"),
-                tier="primary",
-                priority=0,
-            ),
-            AgentProviderSpec(
-                name="vllm_b",
-                base_url=os.getenv("AGENT_OCR_SECONDARY_BASE_URL", os.getenv("OPENAI_SECONDARY_BASE_URL", openai_base_url)),
-                api_key=os.getenv("AGENT_OCR_SECONDARY_API_KEY", os.getenv("OPENAI_SECONDARY_API_KEY", openai_api_key)),
-                model=os.getenv("AGENT_OCR_SECONDARY_MODEL", os.getenv("OPENAI_SECONDARY_MODEL", openai_model)),
-                api_mode=os.getenv("AGENT_OCR_SECONDARY_API_MODE", "chat_completions"),
-                tier="secondary",
-                priority=1,
-            ),
+                name=item.name,
+                base_url=item.base_url,
+                api_key=item.api_key,
+                model=item.model,
+                api_mode=item.api_mode,
+                image_input_mode=item.image_input_mode,
+                tier=item.tier,
+                priority=item.priority,
+                max_concurrency=item.max_concurrency,
+                max_image_side=item.max_image_side,
+                supports_image_detail=item.supports_image_detail,
+                structured_output_mode=item.structured_output_mode,
+                circuit_failure_threshold=item.circuit_failure_threshold,
+                circuit_cooldown_seconds=item.circuit_cooldown_seconds,
+            )
+            for item in self._settings.ocr_providers
         ]
-
-        kimi_api_key = os.getenv("KIMI_API_KEY", "").strip()
-        if kimi_api_key:
-            specs.append(
-                AgentProviderSpec(
-                    name="kimi",
-                    base_url=os.getenv("KIMI_BASE_URL", DEFAULT_KIMI_BASE_URL),
-                    api_key=kimi_api_key,
-                    model=os.getenv("KIMI_MODEL", DEFAULT_KIMI_MODEL),
-                    api_mode=os.getenv("KIMI_API_MODE", "chat_completions"),
-                    tier="secondary",
-                    priority=10,
-                    supports_image_detail=True,
-                )
-            )
-
-        qwen_api_key = os.getenv("QWEN_API_KEY", "").strip()
-        if qwen_api_key:
-            specs.append(
-                AgentProviderSpec(
-                    name="qwen",
-                    base_url=os.getenv("QWEN_BASE_URL", DEFAULT_QWEN_BASE_URL),
-                    api_key=qwen_api_key,
-                    model=os.getenv("QWEN_MODEL", DEFAULT_QWEN_MODEL),
-                    api_mode=os.getenv("QWEN_API_MODE", "chat_completions"),
-                    tier="secondary",
-                    priority=20,
-                )
-            )
+        self._validate_specs(specs)
         return specs
 
     def _validate_specs(self, specs: list[AgentProviderSpec]) -> None:

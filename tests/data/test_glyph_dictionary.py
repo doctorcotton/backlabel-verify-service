@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from backlabel_verify_service.data.glyph_dictionary import GlyphDictionary, load_glyph_dictionary_from_env
+from backlabel_verify_service.data.glyph_dictionary import (
+    GlyphDictionary,
+    load_glyph_dictionary_from_env,
+)
 
 
 def test_missing_dictionary_configuration_uses_empty_dictionary(monkeypatch) -> None:

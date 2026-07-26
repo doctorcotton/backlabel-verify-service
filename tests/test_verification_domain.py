@@ -15,7 +15,11 @@ from backlabel_verify_service.domain.models import (
     VisualFieldEvidence,
     VisualVerificationResult,
 )
-from backlabel_verify_service.domain.verification import apply_deterministic_visual_gate, compare_extractions, normalize_text
+from backlabel_verify_service.domain.verification import (
+    apply_deterministic_visual_gate,
+    compare_extractions,
+    normalize_text,
+)
 
 
 def test_compare_extractions_returns_pass_for_exact_match() -> None:

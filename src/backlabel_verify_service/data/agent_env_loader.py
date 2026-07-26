@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 
@@ -8,6 +9,8 @@ class AgentEnvLoader:
         self._repo_root = repo_root or Path.cwd()
 
     def load(self) -> bool:
+        if os.getenv("BACKLABEL_RUNTIME_MODE", "memory").strip().lower() == "distributed":
+            return False
         env_path = self._repo_root / ".env.agents.local"
         if not env_path.exists():
             return False

@@ -1,23 +1,22 @@
 from __future__ import annotations
 
 import json
-import os
-from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from backlabel_verify_service.application.chunk_decision_service import ChunkDecisionService
-from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
+from backlabel_verify_service.application.chunk_decision_service import (
+    ChunkDecisionService,
+)
 from backlabel_verify_service.application.models import (
     BlockAgentExecution,
     BlockPlan,
     ChunkOcrMatrix,
     PlannedChunk,
-    PromptManifestEntry,
     ProviderRegionOcrResult,
     SplitChunkArtifact,
+    StageMetricRecord,
     VisionModelRequest,
 )
 from backlabel_verify_service.application.ports import (
@@ -27,10 +26,26 @@ from backlabel_verify_service.application.ports import (
     TaskLogManager,
     VisionModelClient,
 )
-from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
-from backlabel_verify_service.application.provider_ocr_policy import parse_provider_ocr_output
+from backlabel_verify_service.application.provider_fanout_service import (
+    ProviderFanoutService,
+)
+from backlabel_verify_service.application.provider_ocr_policy import (
+    parse_provider_ocr_output,
+)
+from backlabel_verify_service.data.agent_runtime_settings import (
+    AgentModelSettings,
+    AgentRuntimeSettings,
+    load_agent_runtime_settings,
+)
 from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.domain.verification import normalize_text
+from backlabel_verify_service.observability.langsmith_tracing import (
+    bind_run_metadata,
+    traceable_stage,
+)
+
+# 兼容一个发布周期，外部测试和扩展应改用 AgentModelSettings。
+_AgentModelConfig = AgentModelSettings
 
 
 class _PlannedChunkPayload(BaseModel):
@@ -101,23 +116,20 @@ class _ChunkRefereeAgentOutput(BaseModel):
     disagreeing_providers: list[str] = Field(default_factory=list, alias="disagreeingProviders")
 
 
-@dataclass(slots=True, frozen=True)
-class _AgentModelConfig:
-    api_key: str
-    base_url: str
-    model: str
-    api_mode: str
-    timeout_seconds: float
-
-
 class BlockAgentRuntimeFactory:
-    def __init__(self, prompt_registry: PromptRegistry) -> None:
+    def __init__(
+        self,
+        prompt_registry: PromptRegistry,
+        *,
+        settings: AgentRuntimeSettings | None = None,
+    ) -> None:
         self._prompt_registry = prompt_registry
+        self._settings = settings or load_agent_runtime_settings()
 
     def build_referee_gateway(self) -> "OpenAiAgentsChunkRefereeGateway":
         return OpenAiAgentsChunkRefereeGateway(
             prompt_registry=self._prompt_registry,
-            model_config=self._resolve_model_config("AGENT_REFEREE", fallback_prefix="AGENT_MANAGER"),
+            model_config=self._settings.referee,
         )
 
     def build_block_workflow_runtime(
@@ -131,7 +143,7 @@ class BlockAgentRuntimeFactory:
     ) -> "OpenAiAgentsBlockWorkflowRuntime":
         return OpenAiAgentsBlockWorkflowRuntime(
             prompt_registry=self._prompt_registry,
-            model_config=self._resolve_model_config("AGENT_MANAGER"),
+            model_config=self._settings.manager,
             block_split_executor=block_split_executor,
             artifact_content_store=artifact_content_store,
             providers=providers,
@@ -139,37 +151,12 @@ class BlockAgentRuntimeFactory:
             chunk_decision_service=chunk_decision_service,
         )
 
-    def _resolve_model_config(self, prefix: str, fallback_prefix: str | None = None) -> _AgentModelConfig:
-        def _read(name: str) -> str:
-            value = os.getenv(f"{prefix}_{name}", "").strip()
-            if value:
-                return value
-            if fallback_prefix is not None:
-                fallback = os.getenv(f"{fallback_prefix}_{name}", "").strip()
-                if fallback:
-                    return fallback
-            return os.getenv(f"OPENAI_{name}", "").strip()
-
-        raw_timeout = _read("TIMEOUT_SECONDS")
-        try:
-            timeout_seconds = float(raw_timeout or "60")
-        except ValueError:
-            timeout_seconds = 60.0
-        return _AgentModelConfig(
-            api_key=_read("API_KEY"),
-            base_url=_read("BASE_URL") or "https://api.openai.com/v1",
-            model=_read("MODEL") or "gpt-5.5",
-            api_mode=_read("API_MODE") or "responses",
-            timeout_seconds=timeout_seconds,
-        )
-
-
 class OpenAiAgentsChunkRefereeGateway:
     def __init__(
         self,
         *,
         prompt_registry: PromptRegistry,
-        model_config: _AgentModelConfig,
+        model_config: AgentModelSettings,
     ) -> None:
         self._prompt_registry = prompt_registry
         self._model_config = model_config
@@ -242,7 +229,7 @@ class OpenAiAgentsBlockWorkflowRuntime:
         self,
         *,
         prompt_registry: PromptRegistry,
-        model_config: _AgentModelConfig,
+        model_config: AgentModelSettings,
         block_split_executor: BlockSplitExecutor,
         artifact_content_store: ArtifactContentStore,
         providers: list[VisionModelClient],
@@ -275,14 +262,14 @@ class OpenAiAgentsBlockWorkflowRuntime:
         split_chunks_by_id: dict[str, SplitChunkArtifact] = {}
         matrices_by_chunk_id: dict[str, ChunkOcrMatrix] = {}
         decisions_by_chunk_id: dict[str, object] = {}
-        stage_metric_payloads: list[dict[str, object]] = []
+        stage_metrics: list[StageMetricRecord] = []
         planning_started_at = perf_counter()
 
         @function_tool
         async def split_blocks(chunks: list[_PlannedChunkPayload]) -> _SplitBlocksToolOutput:
             plan_metric_ms = (perf_counter() - planning_started_at) * 1000
-            stage_metric_payloads.append(
-                self._metric_payload(
+            stage_metrics.append(
+                StageMetricRecord(
                     stage_name="page_layout_plan",
                     provider_name="block-manager-agent",
                     status="succeeded",
@@ -329,8 +316,8 @@ class OpenAiAgentsBlockWorkflowRuntime:
                 task_id=task_id,
                 trace_id=trace_id,
             )
-            stage_metric_payloads.append(
-                self._metric_payload(
+            stage_metrics.append(
+                StageMetricRecord(
                     stage_name="block_split_execute",
                     provider_name=self._block_split_executor.provider_name,
                     status="succeeded",
@@ -382,7 +369,7 @@ class OpenAiAgentsBlockWorkflowRuntime:
                 if matrix is None:
                     matrix = await self._build_chunk_matrix(
                         chunk=split_chunks_by_id[chunk_id],
-                        stage_metric_payloads=stage_metric_payloads,
+                        stage_metrics=stage_metrics,
                         task_log_manager=task_log_manager,
                     )
                     matrices_by_chunk_id[chunk_id] = matrix
@@ -418,8 +405,8 @@ class OpenAiAgentsBlockWorkflowRuntime:
                         trace_id=trace_id,
                     )
                     decisions_by_chunk_id[chunk_id] = decision
-                    stage_metric_payloads.append(
-                        self._metric_payload(
+                    stage_metrics.append(
+                        StageMetricRecord(
                             stage_name="block_referee_decision",
                             provider_name="block-referee",
                             status="succeeded",
@@ -487,14 +474,14 @@ class OpenAiAgentsBlockWorkflowRuntime:
             chunk_matrices=[matrices_by_chunk_id[item.chunk_id] for item in sorted(split_chunks_by_id.values(), key=lambda chunk: chunk.reading_order) if item.chunk_id in matrices_by_chunk_id],
             decisions=[decisions_by_chunk_id[item.chunk_id] for item in sorted(split_chunks_by_id.values(), key=lambda chunk: chunk.reading_order) if item.chunk_id in decisions_by_chunk_id],
             manager_notes=manager_output.manager_notes if isinstance(manager_output, _BlockManagerAgentOutput) else None,
-            stage_metric_payloads=stage_metric_payloads,
+            stage_metrics=stage_metrics,
         )
 
     async def _build_chunk_matrix(
         self,
         *,
         chunk: SplitChunkArtifact,
-        stage_metric_payloads: list[dict[str, object]],
+        stage_metrics: list[StageMetricRecord],
         task_log_manager: TaskLogManager | None,
     ) -> ChunkOcrMatrix:
         if chunk.ignore:
@@ -534,9 +521,9 @@ class OpenAiAgentsBlockWorkflowRuntime:
             stage_name="block_region_ocr",
             block_id=chunk.chunk_id,
         )
-        stage_metric_payloads.extend(
+        stage_metrics.extend(
             [
-                self._metric_payload(
+                StageMetricRecord(
                     stage_name=metric.stage_name,
                     provider_name=metric.provider_name,
                     status=metric.status,
@@ -618,25 +605,6 @@ class OpenAiAgentsBlockWorkflowRuntime:
             raise RuntimeError(f"chunk artifact content missing for {chunk.chunk_id}")
         return content
 
-    def _metric_payload(
-        self,
-        *,
-        stage_name: str,
-        provider_name: str,
-        status: str,
-        duration_ms: float,
-        block_id: str | None = None,
-        round_index: int | None = None,
-    ) -> dict[str, object]:
-        return {
-            "stage_name": stage_name,
-            "provider_name": provider_name,
-            "status": status,
-            "duration_ms": duration_ms,
-            "block_id": block_id,
-            "round_index": round_index,
-        }
-
     def _build_model(self) -> Any:
         return _build_agents_model(self._model_config)
 
@@ -648,13 +616,13 @@ class OpenAiAgentsBlockWorkflowRuntime:
         return Agent, Runner, ModelSettings, function_tool
 
 
-def _build_agents_model(model_config: _AgentModelConfig) -> Any:
+def _build_agents_model(model_config: AgentModelSettings) -> Any:
     if not model_config.api_key:
         raise RuntimeError("缺少 AGENT_MANAGER_API_KEY / AGENT_REFEREE_API_KEY / OPENAI_API_KEY，无法启用 Agents SDK")
     try:
-        from openai import AsyncOpenAI
         from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
         from agents.models.openai_responses import OpenAIResponsesModel
+        from openai import AsyncOpenAI
     except ImportError as error:
         raise RuntimeError("缺少 openai 或 openai-agents 依赖") from error
 

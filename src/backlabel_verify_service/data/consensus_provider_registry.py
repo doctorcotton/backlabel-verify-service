@@ -5,7 +5,9 @@ import os
 from dataclasses import dataclass
 
 from backlabel_verify_service.application.ports import VisionModelClient
-from backlabel_verify_service.data.openai_compatible_vision_client import OpenAiCompatibleVisionModelClient
+from backlabel_verify_service.data.openai_compatible_vision_client import (
+    OpenAiCompatibleVisionModelClient,
+)
 
 DEFAULT_OPENAI_BASE_URL = "http://127.0.0.1:8787/v1"
 DEFAULT_OPENAI_MODEL = "gpt-5.5"

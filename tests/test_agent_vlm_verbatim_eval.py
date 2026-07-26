@@ -3,19 +3,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from backlabel_verify_service.application.models import (
-    AgentFieldPlan,
     CandidateOcrMatrix,
     FieldAgentExecution,
     FieldDecisionOutcome,
     LosslessCropResult,
     ProviderRegionOcrResult,
     RegionCandidate,
+    StageMetricRecord,
 )
 from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, VerificationStatus
+from backlabel_verify_service.domain.models import (
+    VerificationStatus,
+)
 from backlabel_verify_service.eval.agent_vlm_verbatim_benchmark import (
     BenchmarkSample,
     load_benchmark_manifest,
@@ -79,23 +79,22 @@ class StubFieldWorkflowRuntime:
                 provider_results=provider_results,
             ),
             manager_notes="fixture-eval",
-            stage_metric_payloads=[
-                {
-                    "stage_name": "field_region_candidates",
-                    "provider_name": "field-locator-tool",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": field_plan.field_key,
-                    "round_index": 1,
-                },
-                {
-                    "stage_name": "field_provider_matrix",
-                    "provider_name": "vllm_a",
-                    "status": "succeeded",
-                    "duration_ms": 2.0,
-                    "block_id": field_plan.field_key,
-                    "round_index": None,
-                },
+            stage_metrics=[
+                StageMetricRecord(
+                    "field_region_candidates",
+                    "field-locator-tool",
+                    "succeeded",
+                    1.0,
+                    block_id=field_plan.field_key,
+                    round_index=1,
+                ),
+                StageMetricRecord(
+                    "field_provider_matrix",
+                    "vllm_a",
+                    "succeeded",
+                    2.0,
+                    block_id=field_plan.field_key,
+                ),
             ],
         )
 

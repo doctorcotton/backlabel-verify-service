@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import os
 import json
+import os
 
 
 def _read_env(name: str) -> str:
@@ -119,7 +119,7 @@ def resolve_ocr_image_detail(field_key: str | None = None) -> str:
 
 
 def eval_benchmark_concurrency() -> int:
-    return read_positive_int("EVAL_BENCHMARK_CONCURRENCY", 1)
+    return read_positive_int("EVAL_BENCHMARK_CONCURRENCY", 3)
 
 
 def backlabel_max_concurrent_tasks() -> int:

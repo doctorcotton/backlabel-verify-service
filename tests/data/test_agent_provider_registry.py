@@ -1,4 +1,6 @@
-from backlabel_verify_service.data.agent_provider_registry import AgentOcrProviderRegistry
+from backlabel_verify_service.data.agent_provider_registry import (
+    AgentOcrProviderRegistry,
+)
 
 
 def test_agent_provider_registry_prefers_agent_ocr_provider_specs(monkeypatch) -> None:

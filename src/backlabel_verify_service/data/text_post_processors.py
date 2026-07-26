@@ -7,16 +7,22 @@ from enum import StrEnum
 from typing import Protocol
 
 from backlabel_verify_service.application.models import VisionModelRequest
-from backlabel_verify_service.application.ports import VisionModelClient
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.data.openai_compatible_vision_client import OpenAiCompatibleVisionModelClient
+from backlabel_verify_service.application.ports import VisionModelClient
+from backlabel_verify_service.data.openai_compatible_vision_client import (
+    OpenAiCompatibleVisionModelClient,
+)
 from backlabel_verify_service.domain.field_column_projection import (
     NutritionColumnRole,
     filter_lines_within_column_band,
     infer_nutrition_column_role,
     looks_like_shelf_life_line,
 )
-from backlabel_verify_service.domain.models import BoundingBox, RecognizedTextLine, TextPostProcessResult
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    RecognizedTextLine,
+    TextPostProcessResult,
+)
 
 
 class FieldReconstructionMode(StrEnum):

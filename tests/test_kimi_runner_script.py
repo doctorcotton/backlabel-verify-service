@@ -4,7 +4,6 @@ import os
 import subprocess
 from pathlib import Path
 
-
 SCRIPT_PATH = Path("scripts/run_kimi_real_svg_test.sh")
 QWEN_SCRIPT_PATH = Path("scripts/run_qwen_real_svg_test.sh")
 QWEN_AGENT_EVAL_SCRIPT_PATH = Path("scripts/run_qwen_agent_vlm_prompt_eval.sh")

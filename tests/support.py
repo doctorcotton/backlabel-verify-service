@@ -1,25 +1,5 @@
 from __future__ import annotations
 
-from backlabel_verify_service.application.ports import (
-    BlockCropper,
-    BlockWorkflowRuntime,
-    ExpectedFieldProvider,
-    FieldWorkflowRuntime,
-    OcrProvider,
-    StructuredDocumentParser,
-    TextPostProcessor,
-    VisionModelClient,
-)
-from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.domain.models import (
-    BoundingBox,
-    ComparisonRule,
-    ExpectedField,
-    OcrProviderResult,
-    RecognizedTextLine,
-    TextPostProcessResult,
-)
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     BlockAgentExecution,
@@ -33,12 +13,33 @@ from backlabel_verify_service.application.models import (
     FieldAgentExecution,
     FieldDecisionOutcome,
     LosslessCropResult,
+    PlannedChunk,
     PlannedFieldCapture,
     PreparedFieldCapture,
-    PlannedChunk,
     ProviderRegionOcrResult,
     RegionCandidate,
     SplitChunkArtifact,
+    StageMetricRecord,
+)
+from backlabel_verify_service.application.pipeline_registry import PipelineContext
+from backlabel_verify_service.application.ports import (
+    BlockCropper,
+    BlockWorkflowRuntime,
+    ExpectedFieldProvider,
+    FieldWorkflowRuntime,
+    OcrProvider,
+    StructuredDocumentParser,
+    TextPostProcessor,
+    VisionModelClient,
+)
+from backlabel_verify_service.application.service import VerificationApplicationService
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    ComparisonRule,
+    ExpectedField,
+    OcrProviderResult,
+    RecognizedTextLine,
+    TextPostProcessResult,
 )
 
 
@@ -173,39 +174,11 @@ class StubBlockWorkflowRuntime:
                 )
             ],
             manager_notes="agent-finished",
-            stage_metric_payloads=[
-                {
-                    "stage_name": "page_layout_plan",
-                    "provider_name": "block-manager-agent",
-                    "status": "succeeded",
-                    "duration_ms": 2.0,
-                    "block_id": None,
-                    "round_index": None,
-                },
-                {
-                    "stage_name": "block_split_execute",
-                    "provider_name": "pillow-block-split-executor",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": None,
-                    "round_index": None,
-                },
-                {
-                    "stage_name": "block_region_ocr",
-                    "provider_name": "vllm_a",
-                    "status": "succeeded",
-                    "duration_ms": 3.0,
-                    "block_id": "ingredients",
-                    "round_index": None,
-                },
-                {
-                    "stage_name": "block_referee_decision",
-                    "provider_name": "block-referee",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": "ingredients",
-                    "round_index": None,
-                },
+            stage_metrics=[
+                StageMetricRecord("page_layout_plan", "block-manager-agent", "succeeded", 2.0),
+                StageMetricRecord("block_split_execute", "pillow-block-split-executor", "succeeded", 1.0),
+                StageMetricRecord("block_region_ocr", "vllm_a", "succeeded", 3.0, block_id="ingredients"),
+                StageMetricRecord("block_referee_decision", "block-referee", "succeeded", 1.0, block_id="ingredients"),
             ],
         )
 
@@ -249,15 +222,8 @@ class StubDocumentFieldCaptureRuntime:
         return DocumentFieldCaptureBundle(
             plan=DocumentCapturePlan(fields=plan_fields),
             prepared_fields=prepared_fields,
-            stage_metric_payloads=[
-                {
-                    "stage_name": "document_field_capture_plan",
-                    "provider_name": "document-field-capture-planner",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": None,
-                    "round_index": None,
-                }
+            stage_metrics=[
+                StageMetricRecord("document_field_capture_plan", "document-field-capture-planner", "succeeded", 1.0)
             ],
             capture_sheet_png=b"sheet-png",
         )
@@ -299,15 +265,14 @@ class StubFieldWorkflowRuntime:
                 provider_results=provider_results,
             ),
             manager_notes="fixture-eval",
-            stage_metric_payloads=[
-                {
-                    "stage_name": "field_provider_matrix",
-                    "provider_name": "vllm_a",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": field_capture.field_plan.field_key,
-                    "round_index": None,
-                }
+            stage_metrics=[
+                StageMetricRecord(
+                    "field_provider_matrix",
+                    "vllm_a",
+                    "succeeded",
+                    1.0,
+                    block_id=field_capture.field_plan.field_key,
+                )
             ],
         )
 

@@ -5,7 +5,9 @@ import io
 from PIL import Image
 
 from backlabel_verify_service.application.models import RegionCandidate
-from backlabel_verify_service.data.lossless_region_cropper import PillowLosslessRegionCropper
+from backlabel_verify_service.data.lossless_region_cropper import (
+    PillowLosslessRegionCropper,
+)
 from backlabel_verify_service.domain.models import BoundingBox
 
 

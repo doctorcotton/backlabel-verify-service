@@ -9,7 +9,11 @@ from statistics import mean
 from typing import Any, Callable
 
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.domain.models import BoundingBox, OcrProviderResult, RecognizedTextLine
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    OcrProviderResult,
+    RecognizedTextLine,
+)
 
 
 class PaddleOcrProviderError(RuntimeError):

@@ -1,7 +1,11 @@
 import importlib
 
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.domain.models import ComparisonRule, ExpectedField, PipelineProfile
+from backlabel_verify_service.domain.models import (
+    ComparisonRule,
+    ExpectedField,
+    PipelineProfile,
+)
 
 
 class FakePrediction:

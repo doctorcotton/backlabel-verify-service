@@ -1,4 +1,6 @@
-from backlabel_verify_service.application.task_workflow.benchmark import BenchmarkWorkflow
+from backlabel_verify_service.application.task_workflow.benchmark import (
+    BenchmarkWorkflow,
+)
 from backlabel_verify_service.application.task_workflow.errors import (
     ExpectedFieldsNotFoundError,
     PipelineResultInvalidError,
@@ -6,8 +8,12 @@ from backlabel_verify_service.application.task_workflow.errors import (
     SourceFileMissingError,
     build_task_error,
 )
-from backlabel_verify_service.application.task_workflow.expected_fields import ExpectedFieldResolver
-from backlabel_verify_service.application.task_workflow.persistence import TaskArtifactPersistence
+from backlabel_verify_service.application.task_workflow.expected_fields import (
+    ExpectedFieldResolver,
+)
+from backlabel_verify_service.application.task_workflow.persistence import (
+    TaskArtifactPersistence,
+)
 from backlabel_verify_service.application.task_workflow.serialization import (
     serialize_consensus_result,
     serialize_parsed_document,

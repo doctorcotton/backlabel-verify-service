@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from backlabel_verify_service.domain.models import ArtifactReference, ArtifactStoragePointer
+from backlabel_verify_service.domain.models import (
+    ArtifactReference,
+    ArtifactStoragePointer,
+)
 
 
 class InMemoryArtifactIndexRepository:

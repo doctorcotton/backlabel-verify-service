@@ -5,44 +5,44 @@ from datetime import UTC, datetime
 from time import perf_counter
 from uuid import uuid4
 
+from backlabel_verify_service.application.agent_block_verification_use_cases import (
+    AgentBlockVerificationExecutionResult,
+    AgentBlockVerifyDocumentUseCase,
+)
+from backlabel_verify_service.application.agent_verification_use_cases import (
+    AgentVerificationExecutionResult,
+    AgentVerifyDocumentUseCase,
+)
+from backlabel_verify_service.application.consensus_use_cases import (
+    ConsensusTranscribeDocumentUseCase,
+)
 from backlabel_verify_service.application.models import (
     ParsedDocument,
-    PipelineBenchmarkFieldComparison,
-    PipelineBenchmarkFieldResult,
-    PipelineBenchmarkPipelineResult,
     TaskKind,
     TaskStatus,
     VerificationBenchmarkResult,
     VerificationTask,
 )
-from backlabel_verify_service.application.agent_block_verification_use_cases import (
-    AgentBlockVerificationExecutionResult,
-    AgentBlockVerifyDocumentUseCase,
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineContext,
+    PipelineRegistry,
 )
-from backlabel_verify_service.application.agent_verification_use_cases import AgentVerificationExecutionResult, AgentVerifyDocumentUseCase
-from backlabel_verify_service.application.consensus_use_cases import ConsensusTranscribeDocumentUseCase
-from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineNotSupportedError, PipelineRegistry
 from backlabel_verify_service.application.ports import (
     ArtifactContentStore,
     ArtifactIndexRepository,
     ExpectedFieldProvider,
     JobDispatcher,
     JobQueueSaturatedError,
-    StructuredDocumentParseError,
-    StructuredDocumentParser,
     SourceDocumentPreprocessError,
     SourceDocumentPreprocessor,
+    StructuredDocumentParseError,
+    StructuredDocumentParser,
     TaskRepository,
     TelemetryRecorder,
-)
-from backlabel_verify_service.application.transcription_use_cases import (
-    TranscribeDocumentUseCase,
-    VerifyTranscriptionUseCase,
 )
 from backlabel_verify_service.application.task_workflow import (
     BenchmarkWorkflow,
     ExpectedFieldResolver,
-    ExpectedFieldsNotFoundError,
     PipelineResultInvalidError,
     ProviderInvocationError,
     SourceFileMissingError,
@@ -52,14 +52,16 @@ from backlabel_verify_service.application.task_workflow import (
     serialize_parsed_document,
     serialize_verification_result,
 )
+from backlabel_verify_service.application.transcription_use_cases import (
+    TranscribeDocumentUseCase,
+    VerifyTranscriptionUseCase,
+)
 from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
     ExpectedFieldInput,
-    FieldVerificationResult,
     PipelineProfile,
     VerificationError,
-    VerificationStatus,
 )
 from backlabel_verify_service.domain.verification import compare_extractions
 

@@ -1,8 +1,16 @@
 import asyncio
+
 import pytest
 
-from backlabel_verify_service.application.models import TokenLogprob, TokenLogprobCandidate, VisionModelRequest, VisionModelResponse
-from backlabel_verify_service.application.provider_fanout_service import ProviderFanoutService
+from backlabel_verify_service.application.models import (
+    TokenLogprob,
+    TokenLogprobCandidate,
+    VisionModelRequest,
+    VisionModelResponse,
+)
+from backlabel_verify_service.application.provider_fanout_service import (
+    ProviderFanoutService,
+)
 
 
 class _SlowVisionClient:

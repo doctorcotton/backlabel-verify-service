@@ -4,7 +4,10 @@ import io
 
 from PIL import Image
 
-from backlabel_verify_service.application.models import GlyphWindow, GlyphWindowReliability
+from backlabel_verify_service.application.models import (
+    GlyphWindow,
+    GlyphWindowReliability,
+)
 
 
 class ProjectionGlyphWindowLocalizer:

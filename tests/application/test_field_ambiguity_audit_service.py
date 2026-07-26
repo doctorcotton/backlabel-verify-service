@@ -4,8 +4,16 @@ import io
 
 from PIL import Image
 
-from backlabel_verify_service.application.field_ambiguity_audit_service import FieldAmbiguityAuditService
-from backlabel_verify_service.application.models import AgentFieldPlan, GlyphRefineResult, GlyphWindow, TokenLogprob, TokenLogprobCandidate
+from backlabel_verify_service.application.field_ambiguity_audit_service import (
+    FieldAmbiguityAuditService,
+)
+from backlabel_verify_service.application.models import (
+    AgentFieldPlan,
+    GlyphRefineResult,
+    GlyphWindow,
+    TokenLogprob,
+    TokenLogprobCandidate,
+)
 
 
 class _StubGlyphWindowLocalizer:
@@ -110,7 +118,7 @@ async def test_field_ambiguity_audit_service_only_refines_configured_confusion_p
     assert result.pixel_refine_events[0]["suggestedChar"] == "O"
     assert result.pixel_refine_events[0]["localizationReliability"] == "HEURISTIC"
     assert result.unresolved_ambiguities == ["0O@1"]
-    assert {metric["stage_name"] for metric in metrics} == {
+    assert {metric.stage_name for metric in metrics} == {
         "field_provider_uncertainty_scan",
         "field_pixel_refine_crop",
         "field_pixel_refine_decision",
@@ -152,7 +160,7 @@ async def test_field_ambiguity_audit_service_skips_high_margin_characters() -> N
     assert result.text == "A0B1"
     assert result.audit_flags == []
     assert len(metrics) == 1
-    assert metrics[0]["stage_name"] == "field_provider_uncertainty_scan"
+    assert metrics[0].stage_name == "field_provider_uncertainty_scan"
 
 
 def _build_png_bytes() -> bytes:

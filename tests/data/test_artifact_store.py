@@ -1,4 +1,7 @@
-from backlabel_verify_service.data.artifact_store import InMemoryArtifactContentStore, InMemoryArtifactIndexRepository
+from backlabel_verify_service.data.artifact_store import (
+    InMemoryArtifactContentStore,
+    InMemoryArtifactIndexRepository,
+)
 from backlabel_verify_service.domain.models import ArtifactReference
 
 

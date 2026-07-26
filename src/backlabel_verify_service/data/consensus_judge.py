@@ -2,17 +2,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
 
+from backlabel_verify_service.application.models import ConsensusDecision
 from backlabel_verify_service.domain.models import ConsensusCandidate, ConsensusStatus
-
-
-@dataclass(slots=True)
-class ConsensusDecision:
-    status: ConsensusStatus
-    final_text: str
-    reason: str
-    disagreeing_providers: list[str]
 
 
 class ConsensusJudge:

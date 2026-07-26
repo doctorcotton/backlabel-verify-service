@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from backlabel_verify_service.data.mineru_structured_document_parser import MineruStructuredDocumentParser
-
+from backlabel_verify_service.data.mineru_structured_document_parser import (
+    MineruStructuredDocumentParser,
+)
 
 REAL_PDF_PATH = os.getenv("MINERU_REAL_PDF_PATH", "").strip()
 

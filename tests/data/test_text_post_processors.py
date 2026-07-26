@@ -7,9 +7,14 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from backlabel_verify_service.application.models import VisionModelRequest, VisionModelResponse
+from backlabel_verify_service.application.models import (
+    VisionModelRequest,
+    VisionModelResponse,
+)
 from backlabel_verify_service.application.pipeline_registry import PipelineContext
-from backlabel_verify_service.data.openai_compatible_vision_client import OpenAiCompatibleVisionModelClient
+from backlabel_verify_service.data.openai_compatible_vision_client import (
+    OpenAiCompatibleVisionModelClient,
+)
 from backlabel_verify_service.data.text_post_processors import (
     FieldCropPolicy,
     FieldPromptProfile,
@@ -18,7 +23,11 @@ from backlabel_verify_service.data.text_post_processors import (
     OpenAiVisionTextPostProcessor,
     StaticFieldReconstructionStrategyResolver,
 )
-from backlabel_verify_service.domain.models import BoundingBox, PipelineProfile, RecognizedTextLine
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    PipelineProfile,
+    RecognizedTextLine,
+)
 
 
 class StubVisionModelClient:

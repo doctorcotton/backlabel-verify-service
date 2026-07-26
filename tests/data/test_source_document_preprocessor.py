@@ -1,5 +1,7 @@
 from backlabel_verify_service.application.ports import SourceDocumentPreprocessError
-from backlabel_verify_service.data.source_document_preprocessor import ResvgSourceDocumentPreprocessor
+from backlabel_verify_service.data.source_document_preprocessor import (
+    ResvgSourceDocumentPreprocessor,
+)
 
 SVG_SAMPLE_BYTES = b'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12" fill="#ffffff"/></svg>'
 

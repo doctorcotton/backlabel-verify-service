@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-
 GLYPH_DICTIONARY_SCHEMA = "glyph-dictionary/v1"
 
 

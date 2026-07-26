@@ -15,12 +15,27 @@ from backlabel_verify_service.application.models import (
     DocumentCapturePlanField,
     RegionCandidate,
 )
-from backlabel_verify_service.data.agent_env_config import agent_detect_max_side, agent_locator_image_detail
-from backlabel_verify_service.data.openai_json_compat import ensure_json_prompt_for_dashscope, is_dashscope_base_url
+from backlabel_verify_service.data.agent_env_config import (
+    agent_detect_max_side,
+    agent_locator_image_detail,
+)
+from backlabel_verify_service.data.agent_runtime_settings import (
+    AgentModelSettings,
+    load_agent_runtime_settings,
+)
+from backlabel_verify_service.data.openai_json_compat import (
+    ensure_json_prompt_for_dashscope,
+    is_dashscope_base_url,
+)
 from backlabel_verify_service.data.vision_image_utils import build_preview_image
-from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
-from backlabel_verify_service.observability.token_usage_collector import record_token_usage
 from backlabel_verify_service.domain.models import BoundingBox
+from backlabel_verify_service.observability.langsmith_tracing import (
+    bind_run_metadata,
+    traceable_stage,
+)
+from backlabel_verify_service.observability.token_usage_collector import (
+    record_token_usage,
+)
 
 
 class _DetectorPayload(BaseModel):
@@ -262,67 +277,38 @@ def _resolve_vision_api_mode(*, base_url: str, configured_mode: str) -> str:
     return configured_mode
 
 
-def _read_agent_env(prefix: str, suffix: str) -> str:
-    value = os.getenv(f"{prefix}_{suffix}", "").strip()
-    if value:
-        return value
-    if prefix == "AGENT_LOCATOR":
-        fallback = os.getenv(f"AGENT_MANAGER_{suffix}", "").strip()
-        if fallback:
-            return fallback
-    if prefix == "AGENT_REFEREE":
-        fallback = os.getenv(f"AGENT_MANAGER_{suffix}", "").strip()
-        if fallback:
-            return fallback
-    return os.getenv(f"OPENAI_{suffix}", "").strip()
-
-
-def build_locator_vision_runtime() -> _OpenAiResponsesVisionRuntime:
-    base_url = _read_agent_env("AGENT_LOCATOR", "BASE_URL") or "https://api.openai.com/v1"
-    api_mode = (
-        _read_agent_env("AGENT_LOCATOR", "API_MODE")
-        or os.getenv("AGENT_OPENAI_API_MODE")
-        or os.getenv("OPENAI_API_MODE")
-        or "responses"
-    )
-    raw_timeout = _read_agent_env("AGENT_LOCATOR", "TIMEOUT_SECONDS")
-    timeout_seconds = float(raw_timeout) if raw_timeout else None
+def _build_vision_runtime(model_config: AgentModelSettings) -> _OpenAiResponsesVisionRuntime:
     return _OpenAiResponsesVisionRuntime(
-        api_key=_read_agent_env("AGENT_LOCATOR", "API_KEY") or None,
-        base_url=base_url,
-        model=_read_agent_env("AGENT_LOCATOR", "MODEL") or None,
-        timeout_seconds=timeout_seconds,
-        api_mode=_resolve_vision_api_mode(base_url=base_url, configured_mode=api_mode),
+        api_key=model_config.api_key,
+        base_url=model_config.base_url,
+        model=model_config.model,
+        timeout_seconds=model_config.timeout_seconds,
+        api_mode=_resolve_vision_api_mode(
+            base_url=model_config.base_url,
+            configured_mode=model_config.api_mode,
+        ),
     )
 
 
-def build_manager_vision_runtime() -> _OpenAiResponsesVisionRuntime:
-    # 字段定位与 manager agent 共用 AGENT_MANAGER_*，再回退 OPENAI_*。
-    base_url = _read_agent_env("AGENT_MANAGER", "BASE_URL") or "https://api.openai.com/v1"
-    api_mode = _read_agent_env("AGENT_MANAGER", "API_MODE") or os.getenv("AGENT_OPENAI_API_MODE") or os.getenv("OPENAI_API_MODE") or "responses"
-    raw_timeout = _read_agent_env("AGENT_MANAGER", "TIMEOUT_SECONDS")
-    timeout_seconds = float(raw_timeout) if raw_timeout else None
-    return _OpenAiResponsesVisionRuntime(
-        api_key=_read_agent_env("AGENT_MANAGER", "API_KEY") or None,
-        base_url=base_url,
-        model=_read_agent_env("AGENT_MANAGER", "MODEL") or None,
-        timeout_seconds=timeout_seconds,
-        api_mode=_resolve_vision_api_mode(base_url=base_url, configured_mode=api_mode),
-    )
+def build_locator_vision_runtime(
+    model_config: AgentModelSettings | None = None,
+) -> _OpenAiResponsesVisionRuntime:
+    resolved = model_config or load_agent_runtime_settings().locator
+    return _build_vision_runtime(resolved)
 
 
-def build_referee_vision_runtime() -> _OpenAiResponsesVisionRuntime:
-    base_url = _read_agent_env("AGENT_REFEREE", "BASE_URL") or "https://api.openai.com/v1"
-    api_mode = _read_agent_env("AGENT_REFEREE", "API_MODE") or os.getenv("AGENT_OPENAI_API_MODE") or os.getenv("OPENAI_API_MODE") or "responses"
-    raw_timeout = _read_agent_env("AGENT_REFEREE", "TIMEOUT_SECONDS")
-    timeout_seconds = float(raw_timeout) if raw_timeout else None
-    return _OpenAiResponsesVisionRuntime(
-        api_key=_read_agent_env("AGENT_REFEREE", "API_KEY") or None,
-        base_url=base_url,
-        model=_read_agent_env("AGENT_REFEREE", "MODEL") or None,
-        timeout_seconds=timeout_seconds,
-        api_mode=_resolve_vision_api_mode(base_url=base_url, configured_mode=api_mode),
-    )
+def build_manager_vision_runtime(
+    model_config: AgentModelSettings | None = None,
+) -> _OpenAiResponsesVisionRuntime:
+    resolved = model_config or load_agent_runtime_settings().manager
+    return _build_vision_runtime(resolved)
+
+
+def build_referee_vision_runtime(
+    model_config: AgentModelSettings | None = None,
+) -> _OpenAiResponsesVisionRuntime:
+    resolved = model_config or load_agent_runtime_settings().referee
+    return _build_vision_runtime(resolved)
 
 
 _FIELD_KEY_LOCATION_HINTS: dict[str, str] = {
@@ -394,11 +380,12 @@ class OpenAiRegionDetector:
         self,
         runtime: _OpenAiResponsesVisionRuntime | None = None,
         *,
+        model_config: AgentModelSettings | None = None,
         system_prompt: str | None = None,
         detect_max_side: float | None = None,
         image_detail: str | None = None,
     ) -> None:
-        self._runtime = runtime or build_locator_vision_runtime()
+        self._runtime = runtime or build_locator_vision_runtime(model_config)
         self._system_prompt = system_prompt or (
             "你是包装背标区域定位助手。只返回候选框，不返回字段值。请找出最可能包含该字段文本的区域。"
         )
@@ -424,11 +411,12 @@ class OpenAiDocumentRegionPlanner:
         self,
         runtime: _OpenAiResponsesVisionRuntime | None = None,
         *,
+        model_config: AgentModelSettings | None = None,
         system_prompt: str | None = None,
         detect_max_side: float | None = None,
         image_detail: str | None = None,
     ) -> None:
-        self._runtime = runtime or build_locator_vision_runtime()
+        self._runtime = runtime or build_locator_vision_runtime(model_config)
         self._system_prompt = system_prompt or (
             "你是包装背标整页字段截图规划助手。只返回全部字段的候选框，不返回字段值。"
         )
@@ -642,28 +630,3 @@ class OpenAiDocumentRegionPlanner:
             )
             for item in payload.candidates
         ]
-
-    def _build_detection_preview(
-        self,
-        *,
-        image_bytes: bytes,
-        image_mime_type: str,
-    ) -> tuple[bytes, str]:
-        cache_key = f"{hashlib.sha256(image_bytes).hexdigest()}:{self._detect_max_side}"
-        cached = self._preview_cache.get(cache_key)
-        if cached is not None:
-            self._preview_cache.move_to_end(cache_key)
-            return cached
-        preview = build_preview_image(
-            image_bytes=image_bytes,
-            image_mime_type=image_mime_type,
-            max_side=self._detect_max_side,
-        )
-        self._preview_cache[cache_key] = preview
-        if len(self._preview_cache) > self._PREVIEW_CACHE_MAX_ENTRIES:
-            self._preview_cache.popitem(last=False)
-        return preview
-
-    @property
-    def prompt_digest(self) -> str:
-        return self._prompt_digest

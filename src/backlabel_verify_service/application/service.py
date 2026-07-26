@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from backlabel_verify_service.application.models import VerificationBenchmarkResult, VerificationTask
+from backlabel_verify_service.application.models import (
+    VerificationBenchmarkResult,
+    VerificationTask,
+)
 from backlabel_verify_service.application.ports import (
     BlockCropper,
     BlockWorkflowRuntime,
@@ -11,13 +14,17 @@ from backlabel_verify_service.application.ports import (
     FieldWorkflowRuntime,
     LosslessRegionCropper,
     OcrProvider,
-    StructuredDocumentParser,
     SourceDocumentPreprocessor,
+    StructuredDocumentParser,
     TextPostProcessor,
     VisionModelClient,
 )
 from backlabel_verify_service.application.use_cases import VerifyDocumentUseCase
-from backlabel_verify_service.domain.models import ArtifactReference, ExpectedFieldInput, PipelineProfile
+from backlabel_verify_service.domain.models import (
+    ArtifactReference,
+    ExpectedFieldInput,
+    PipelineProfile,
+)
 
 
 class VerificationApplicationService:
@@ -46,7 +53,9 @@ class VerificationApplicationService:
         block_workflow_runtime: BlockWorkflowRuntime | None = None,
     ) -> "VerificationApplicationService":
         # 兼容旧调用点，真实装配留在 bootstrap 组合根。
-        from backlabel_verify_service.bootstrap.service_builder import build_default_service
+        from backlabel_verify_service.bootstrap.service_builder import (
+            build_default_service,
+        )
 
         return build_default_service(
             expected_field_provider=expected_field_provider,
@@ -87,7 +96,9 @@ class VerificationApplicationService:
         block_workflow_runtime: BlockWorkflowRuntime | None = None,
     ) -> "VerificationApplicationService":
         # 兼容旧调用点，真实装配留在 bootstrap 组合根。
-        from backlabel_verify_service.bootstrap.service_builder import build_agent_field_eval_service
+        from backlabel_verify_service.bootstrap.service_builder import (
+            build_agent_field_eval_service,
+        )
 
         return build_agent_field_eval_service(
             expected_field_provider=expected_field_provider,

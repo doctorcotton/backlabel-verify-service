@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from backlabel_verify_service.data.openai_agents_runtime import _parse_referee_agent_output
+from backlabel_verify_service.data.openai_agents_runtime import (
+    _parse_referee_agent_output,
+)
 
 
 def test_parse_referee_agent_output_accepts_alias_fields() -> None:

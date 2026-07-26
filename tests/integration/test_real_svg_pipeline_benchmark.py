@@ -11,11 +11,22 @@ from backlabel_verify_service.data.field_reconstruction_recipes import (
     REAL_SVG_BACKLABEL_TEMPLATE_ID,
     build_default_field_reconstruction_strategy_resolver,
 )
-from backlabel_verify_service.data.layout_aware_ocr_provider import LayoutAwareOcrProvider
+from backlabel_verify_service.data.layout_aware_ocr_provider import (
+    LayoutAwareOcrProvider,
+)
 from backlabel_verify_service.data.paddle_ocr_provider import PaddleOcrProvider
-from backlabel_verify_service.data.source_document_preprocessor import ResvgSourceDocumentPreprocessor
-from backlabel_verify_service.data.text_post_processors import OpenAiVisionTextPostProcessor
-from backlabel_verify_service.domain.models import ComparisonRule, ExpectedFieldInput, PipelineProfile, VerificationStatus
+from backlabel_verify_service.data.source_document_preprocessor import (
+    ResvgSourceDocumentPreprocessor,
+)
+from backlabel_verify_service.data.text_post_processors import (
+    OpenAiVisionTextPostProcessor,
+)
+from backlabel_verify_service.domain.models import (
+    ComparisonRule,
+    ExpectedFieldInput,
+    PipelineProfile,
+    VerificationStatus,
+)
 
 pytestmark = pytest.mark.skip(reason="旧 OCR 主链双链路对比专项已退场，文件仅保留历史参考")
 

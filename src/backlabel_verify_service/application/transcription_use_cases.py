@@ -6,12 +6,15 @@ from dataclasses import dataclass, replace
 from time import perf_counter
 
 from backlabel_verify_service.application.models import (
-    BlockConfidence,
     BlockOcrHint,
     ParsedDocument,
     PreparedSourceDocument,
 )
-from backlabel_verify_service.application.pipeline_registry import PipelineContext, StageArtifact, StageMetric
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineContext,
+    StageArtifact,
+    StageMetric,
+)
 from backlabel_verify_service.application.ports import (
     BlockCropError,
     BlockCropper,
@@ -23,7 +26,6 @@ from backlabel_verify_service.application.ports import (
     TextPostProcessor,
 )
 from backlabel_verify_service.domain.models import (
-    BoundingBox,
     ComparisonRule,
     ExpectedField,
     ExpectedFieldInput,
@@ -32,14 +34,16 @@ from backlabel_verify_service.domain.models import (
     PipelineProfile,
     RecognizedTextLine,
     TranscriptBlock,
-    TranscriptLine,
     TranscriptionResult,
+    TranscriptLine,
     VerificationResult,
-    VerificationStatus,
-    VerificationSummary,
     WorkflowStage,
 )
-from backlabel_verify_service.domain.verification import compare_extractions, normalize_text, project_text_lines_to_extractions
+from backlabel_verify_service.domain.verification import (
+    compare_extractions,
+    normalize_text,
+    project_text_lines_to_extractions,
+)
 
 _BLOCK_TEXT_CONFIDENCE_THRESHOLD = 0.85
 
@@ -553,7 +557,7 @@ class VerifyTranscriptionUseCase:
 
             if rewrite_coroutines:
                 processed_results = await asyncio.gather(*rewrite_coroutines)
-                for index, processed in zip(rewrite_indexes, processed_results):
+                for index, processed in zip(rewrite_indexes, processed_results, strict=True):
                     item = extraction_items[index]
                     rewritten_items[index] = replace(
                         item,

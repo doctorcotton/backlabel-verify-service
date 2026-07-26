@@ -1,4 +1,7 @@
-from backlabel_verify_service.data.prompt_registry import FilePromptRegistry, build_manifest_digest
+from backlabel_verify_service.data.prompt_registry import (
+    FilePromptRegistry,
+    build_manifest_digest,
+)
 
 
 def test_prompt_registry_builds_stable_manifest_and_expected_visibility_rules() -> None:

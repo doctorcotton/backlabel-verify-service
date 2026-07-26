@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from backlabel_verify_service.data.consensus_provider_registry import ConsensusVisionProviderRegistry
+from backlabel_verify_service.data.consensus_provider_registry import (
+    ConsensusVisionProviderRegistry,
+)
 
 
 def test_consensus_provider_registry_uses_qwen_specific_defaults(monkeypatch) -> None:

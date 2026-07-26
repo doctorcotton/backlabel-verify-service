@@ -6,8 +6,15 @@ from backlabel_verify_service.domain.field_column_projection import (
     infer_nutrition_column_role,
     looks_like_shelf_life_line,
 )
-from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedField, RecognizedTextLine
-from backlabel_verify_service.domain.verification import project_text_lines_to_extractions
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    ComparisonRule,
+    ExpectedField,
+    RecognizedTextLine,
+)
+from backlabel_verify_service.domain.verification import (
+    project_text_lines_to_extractions,
+)
 
 
 def test_infer_nutrition_column_role() -> None:

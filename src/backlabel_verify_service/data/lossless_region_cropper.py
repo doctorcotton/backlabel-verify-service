@@ -5,7 +5,10 @@ import math
 
 from PIL import Image
 
-from backlabel_verify_service.application.models import LosslessCropResult, RegionCandidate
+from backlabel_verify_service.application.models import (
+    LosslessCropResult,
+    RegionCandidate,
+)
 from backlabel_verify_service.domain.models import BoundingBox
 
 

@@ -1,8 +1,18 @@
 from collections import Counter
 from datetime import datetime
 
-from backlabel_verify_service.application.models import PreparedSourceDocument, TaskStatus, VerificationTask
-from backlabel_verify_service.application.pipeline_registry import PipelineContext, PipelineRegistry, PipelineRunResult, StageArtifact, StageMetric
+from backlabel_verify_service.application.models import (
+    PreparedSourceDocument,
+    TaskStatus,
+    VerificationTask,
+)
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineContext,
+    PipelineRegistry,
+    PipelineRunResult,
+    StageArtifact,
+    StageMetric,
+)
 from backlabel_verify_service.application.ports import SourceDocumentPreprocessError
 from backlabel_verify_service.application.use_cases import VerifyDocumentUseCase
 from backlabel_verify_service.data.pipeline_runners import PaddleOcrOnlyRunner

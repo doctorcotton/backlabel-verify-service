@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 from uuid import uuid4
 
-from backlabel_verify_service.application.ports import ArtifactContentStore, ArtifactIndexRepository, TelemetryRecorder
-from backlabel_verify_service.domain.models import ArtifactReference, ArtifactStoragePointer
+from backlabel_verify_service.application.ports import (
+    ArtifactContentStore,
+    ArtifactIndexRepository,
+    TelemetryRecorder,
+)
+from backlabel_verify_service.domain.models import (
+    ArtifactReference,
+    ArtifactStoragePointer,
+)
 
 
 class TaskArtifactPersistence:
@@ -81,6 +89,9 @@ class TaskArtifactPersistence:
                 "filename": task.filename,
                 "contentLength": storage_pointer.content_length,
             },
+            sha256=storage_pointer.sha256,
+            etag=storage_pointer.etag,
+            content_length=storage_pointer.content_length,
         )
         await self._artifact_index_repository.save_reference(task.task_id, artifact)
         self._telemetry_recorder.record_artifact_stored(
@@ -119,6 +130,9 @@ class TaskArtifactPersistence:
                 content_type="application/json",
                 storage_uri=storage_pointer.storage_uri,
                 summary={"contentLength": storage_pointer.content_length},
+                sha256=storage_pointer.sha256,
+                etag=storage_pointer.etag,
+                content_length=storage_pointer.content_length,
             ),
         )
         return storage_pointer
@@ -140,11 +154,22 @@ class TaskArtifactPersistence:
         artifact_id: str | None = None,
         storage_pointer: ArtifactStoragePointer | None = None,
     ) -> None:
-        resolved_artifact_id = artifact_id or f"artifact_{uuid4().hex}"
+        content_bytes = (
+            None
+            if content is None
+            else content.encode("utf-8")
+            if isinstance(content, str)
+            else content
+        )
+        resolved_artifact_id = artifact_id or _stable_artifact_id(
+            task_id=task.task_id,
+            stage_name=stage_name,
+            provider_name=provider_name,
+            content=content_bytes,
+        )
         if storage_pointer is None:
-            if content is None:
+            if content_bytes is None:
                 raise ValueError(f"artifact content missing for stage {stage_name}")
-            content_bytes = content.encode("utf-8") if isinstance(content, str) else content
             storage_pointer = await self._artifact_content_store.put_bytes(
                 task_id=task.task_id,
                 artifact_id=resolved_artifact_id,
@@ -164,6 +189,9 @@ class TaskArtifactPersistence:
             content_type=content_type,
             storage_uri=storage_pointer.storage_uri,
             summary=artifact_summary,
+            sha256=storage_pointer.sha256,
+            etag=storage_pointer.etag,
+            content_length=storage_pointer.content_length,
         )
         await self._artifact_index_repository.save_reference(task.task_id, artifact)
         self._telemetry_recorder.record_artifact_stored(
@@ -175,3 +203,19 @@ class TaskArtifactPersistence:
             content_type=content_type,
             content_length=storage_pointer.content_length,
         )
+
+
+def _stable_artifact_id(
+    *,
+    task_id: str,
+    stage_name: str,
+    provider_name: str,
+    content: bytes | None,
+) -> str:
+    digest = hashlib.sha256()
+    for value in (task_id, stage_name, provider_name):
+        digest.update(value.encode("utf-8"))
+        digest.update(b"\0")
+    if content is not None:
+        digest.update(content)
+    return f"artifact_{digest.hexdigest()[:32]}"

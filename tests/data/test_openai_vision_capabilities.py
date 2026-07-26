@@ -1,4 +1,6 @@
-from backlabel_verify_service.data.openai_compatible_vision_client import OpenAiCompatibleVisionModelClient
+from backlabel_verify_service.data.openai_compatible_vision_client import (
+    OpenAiCompatibleVisionModelClient,
+)
 
 
 def test_vllm_capability_omits_unsupported_image_detail() -> None:

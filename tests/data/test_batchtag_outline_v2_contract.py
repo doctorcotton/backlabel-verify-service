@@ -4,9 +4,10 @@ import base64
 from pathlib import Path
 
 from backlabel_verify_service.data.glyph_dictionary import GlyphDictionary
-from backlabel_verify_service.data.visual_evidence_service import OutlineStructureVisualEvidenceService
+from backlabel_verify_service.data.visual_evidence_service import (
+    OutlineStructureVisualEvidenceService,
+)
 from backlabel_verify_service.domain.models import ExpectedFieldInput
-
 
 FIXTURE_PATH = Path(__file__).parents[1] / "fixtures" / "batchtag_outline_v2_manifest.json"
 PNG_BYTES = base64.b64decode(

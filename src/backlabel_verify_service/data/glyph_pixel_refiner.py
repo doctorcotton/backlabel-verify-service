@@ -1,9 +1,20 @@
 from __future__ import annotations
 
-from backlabel_verify_service.application.models import GlyphRefineResult, GlyphWindow, VisionModelRequest
-from backlabel_verify_service.application.ports import GlyphPixelRefiner, VisionModelClient
-from backlabel_verify_service.data.cached_vision_model_client import CachedVisionModelClient
-from backlabel_verify_service.data.openai_compatible_vision_client import OpenAiCompatibleVisionModelClient
+from backlabel_verify_service.application.models import (
+    GlyphRefineResult,
+    GlyphWindow,
+    VisionModelRequest,
+)
+from backlabel_verify_service.application.ports import (
+    GlyphPixelRefiner,
+    VisionModelClient,
+)
+from backlabel_verify_service.data.cached_vision_model_client import (
+    CachedVisionModelClient,
+)
+from backlabel_verify_service.data.openai_compatible_vision_client import (
+    OpenAiCompatibleVisionModelClient,
+)
 
 
 class OpenAiCompatibleGlyphPixelRefiner:

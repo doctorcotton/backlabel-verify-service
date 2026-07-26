@@ -8,7 +8,10 @@ from time import perf_counter
 from backlabel_verify_service.application.models import TokenLogprob, VisionModelRequest
 from backlabel_verify_service.application.pipeline_registry import StageMetric
 from backlabel_verify_service.application.ports import VisionModelClient
-from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
+from backlabel_verify_service.observability.langsmith_tracing import (
+    bind_run_metadata,
+    traceable_stage,
+)
 
 
 @dataclass(slots=True, frozen=True)

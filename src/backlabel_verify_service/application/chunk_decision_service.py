@@ -8,7 +8,10 @@ from backlabel_verify_service.application.models import (
     ProviderRegionOcrResult,
 )
 from backlabel_verify_service.application.ports import ChunkRefereeGateway
-from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
+from backlabel_verify_service.observability.langsmith_tracing import (
+    bind_run_metadata,
+    traceable_stage,
+)
 
 
 @dataclass(slots=True, frozen=True)

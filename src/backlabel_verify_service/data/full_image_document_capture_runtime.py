@@ -4,12 +4,12 @@ from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     DocumentCapturePlan,
     DocumentFieldCaptureBundle,
+    LosslessCropResult,
     PlannedFieldCapture,
     PreparedFieldCapture,
     RegionCandidate,
 )
 from backlabel_verify_service.domain.models import BoundingBox
-from backlabel_verify_service.application.models import LosslessCropResult
 
 
 class FullImageDocumentCaptureRuntime:
@@ -53,5 +53,5 @@ class FullImageDocumentCaptureRuntime:
         return DocumentFieldCaptureBundle(
             plan=DocumentCapturePlan(fields=[]),
             prepared_fields=prepared_fields,
-            stage_metric_payloads=[],
+            stage_metrics=[],
         )

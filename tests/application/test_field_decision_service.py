@@ -1,6 +1,8 @@
 import pytest
 
-from backlabel_verify_service.application.field_decision_service import FieldDecisionService
+from backlabel_verify_service.application.field_decision_service import (
+    FieldDecisionService,
+)
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
     CandidateOcrMatrix,
