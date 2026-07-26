@@ -3,20 +3,31 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 
-from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.data.agent_env_config import eval_benchmark_concurrency
-from backlabel_verify_service.domain.models import BoundingBox, ComparisonRule, ExpectedFieldInput, VerificationStatus
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    ComparisonRule,
+    ExpectedFieldInput,
+    VerificationStatus,
+)
 from backlabel_verify_service.domain.verification import build_character_diffs
-from backlabel_verify_service.observability.langsmith_tracing import bind_run_metadata, traceable_stage
 from backlabel_verify_service.observability.api_cache_stats import api_cache_stats
+from backlabel_verify_service.observability.langsmith_tracing import (
+    bind_run_metadata,
+    traceable_stage,
+)
 
 DEFAULT_EVAL_MANIFEST_PATH = Path("eval/agent_vlm_verbatim/manifest.json")
 MIN_LIVE_IMAGE_DIMENSION = 32
+_REQUEST_ID_PATTERN = re.compile(
+    r"(?i)(request[\s_-]*id\s*[:=]\s*)[^)'\"\s,}]+"
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -369,18 +380,48 @@ async def run_prompt_benchmark(
     api_cache_stats.reset()
     benchmark_started = perf_counter()
     all_stage_metrics: list[dict[str, object]] = []
+    abort_reason: str | None = None
 
     async def _run_one(sample: BenchmarkSample) -> tuple[dict[str, object] | None, dict[str, object] | None]:
         async with semaphore:
-            return await _run_benchmark_sample(
-                sample=sample,
-                service_factory=service_factory,
-                provider_names_for_sample=provider_names_for_sample,
-                provider_metadata=provider_metadata,
-                image_bytes_cache=image_bytes_cache,
-            )
+            try:
+                return await _run_benchmark_sample(
+                    sample=sample,
+                    service_factory=service_factory,
+                    provider_names_for_sample=provider_names_for_sample,
+                    provider_metadata=provider_metadata,
+                    image_bytes_cache=image_bytes_cache,
+                )
+            except Exception as error:
+                return None, {
+                    "failureType": "task_error",
+                    "sampleId": sample.sample_id,
+                    "taskStatus": None,
+                    "error": {
+                        "code": "EVAL_RUNTIME_EXCEPTION",
+                        "message": str(error),
+                        "retryable": False,
+                    },
+                    "stageBreakdownMs": [],
+                    "tokenUsage": {},
+                }
 
-    sample_outcomes = await asyncio.gather(*[_run_one(sample) for sample in samples])
+    first_batch_size = min(3, len(samples))
+    sample_outcomes = list(await asyncio.gather(*[_run_one(sample) for sample in samples[:first_batch_size]]))
+    failure_fingerprints = [
+        _non_retryable_system_failure_fingerprint(failure)
+        for _result, failure in sample_outcomes
+    ]
+    if (
+        first_batch_size == 3
+        and failure_fingerprints[0] is not None
+        and len(set(failure_fingerprints)) == 1
+    ):
+        abort_reason = f"首批 3 条出现相同非重试系统错误: {failure_fingerprints[0]}"
+    else:
+        sample_outcomes.extend(
+            await asyncio.gather(*[_run_one(sample) for sample in samples[first_batch_size:]])
+        )
     for result, failure in sample_outcomes:
         if failure is not None:
             failures.append(failure)
@@ -418,6 +459,8 @@ async def run_prompt_benchmark(
             aggregate_stage_ms[str(stage["stageName"])] += float(stage["durationMs"])
 
     total = len(results)
+    attempted_count = len(sample_outcomes)
+    aborted_count = len(samples) - attempted_count
     task_failure_count = sum(1 for failure in failures if failure.get("failureType") == "task_error")
     recognition_failure_count = sum(1 for failure in failures if failure.get("failureType") == "recognition_mismatch")
     referee_invoked_count = sum(1 for item in results if item.get("refereeInvoked"))
@@ -428,6 +471,12 @@ async def run_prompt_benchmark(
         1 for failure in failures if failure.get("tokenUsage")
     )
     summary = {
+        "schemaVersion": "2.0",
+        "manifestSampleCount": len(samples),
+        "attemptedCount": attempted_count,
+        "successCount": total,
+        "abortedCount": aborted_count,
+        "abortReason": abort_reason,
         "sampleCount": total,
         "taskFailureCount": task_failure_count,
         "recognitionFailureCount": recognition_failure_count,
@@ -488,3 +537,15 @@ async def run_prompt_benchmark(
         "langsmithTracingEnabled": os.getenv("LANGSMITH_TRACING", "").strip().lower() in {"1", "true", "yes", "on"},
     }
     return summary, results, failures
+
+
+def _non_retryable_system_failure_fingerprint(failure: dict[str, object] | None) -> str | None:
+    if not failure or failure.get("failureType") != "task_error":
+        return None
+    error = failure.get("error")
+    if not isinstance(error, dict) or error.get("retryable") is not False:
+        return None
+    code = str(error.get("code") or "unknown")
+    message = str(error.get("message") or "unknown")
+    normalized_message = _REQUEST_ID_PATTERN.sub(r"\1<request-id>", message)
+    return f"{code}: {normalized_message}"

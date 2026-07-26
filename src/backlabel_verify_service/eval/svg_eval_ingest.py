@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from backlabel_verify_service.data.source_document_preprocessor import ResvgSourceDocumentPreprocessor
+from backlabel_verify_service.data.source_document_preprocessor import (
+    ResvgSourceDocumentPreprocessor,
+)
 from backlabel_verify_service.domain.models import BoundingBox
 
 CONTRACT_METADATA_PATTERN = re.compile(

@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backlabel_verify_service.application.models import TaskKind, TaskStatus, VerificationTask
+from backlabel_verify_service.application.models import (
+    TaskKind,
+    TaskStatus,
+    VerificationTask,
+)
 from backlabel_verify_service.domain.models import PipelineProfile, VerificationError
 from backlabel_verify_service.eval.agent_vlm_verbatim_benchmark import (
     _summarize_tokens_by_stage,
@@ -14,9 +18,12 @@ FIXTURE_MANIFEST_PATH = Path("tests/fixtures/agent_vlm_verbatim/manifest.json")
 
 
 class FailedPromptEvalService:
-    def __init__(self) -> None:
+    def __init__(self, *, message: str = "tool failed") -> None:
         self._task: VerificationTask | None = None
-        from backlabel_verify_service.observability.telemetry import InMemoryTelemetryRecorder
+        self._message = message
+        from backlabel_verify_service.observability.telemetry import (
+            InMemoryTelemetryRecorder,
+        )
 
         class _UseCase:
             telemetry_recorder = InMemoryTelemetryRecorder()
@@ -47,7 +54,7 @@ class FailedPromptEvalService:
             task_kind=TaskKind.AGENT_VERIFICATION,
             error=VerificationError(
                 code="TASK_EXECUTION_FAILED",
-                message="tool failed",
+                message=self._message,
                 retryable=False,
             ),
         )
@@ -72,6 +79,11 @@ async def test_run_prompt_benchmark_serializes_verification_error_without_model_
     )
 
     assert summary["sampleCount"] == 0
+    assert summary["schemaVersion"] == "2.0"
+    assert summary["manifestSampleCount"] == 1
+    assert summary["attemptedCount"] == 1
+    assert summary["successCount"] == 0
+    assert summary["abortedCount"] == 0
     assert summary["taskFailureCount"] == 1
     assert summary["recognitionFailureCount"] == 0
     assert results == []
@@ -86,6 +98,46 @@ async def test_run_prompt_benchmark_serializes_verification_error_without_model_
     assert "elapsedMs" in failures[0]
     assert "stageBreakdownMs" in failures[0]
     assert "tokenUsage" in failures[0]
+
+
+async def test_run_prompt_benchmark_aborts_after_three_identical_system_failures() -> None:
+    samples = load_benchmark_manifest(FIXTURE_MANIFEST_PATH)[:4]
+
+    summary, results, failures = await run_prompt_benchmark(
+        samples=samples,
+        service_factory=lambda _sample: FailedPromptEvalService(),
+        provider_metadata={"model": "test", "baseUrl": "test://provider"},
+        provider_names_for_sample=lambda _sample: [],
+        concurrency=3,
+    )
+
+    assert results == []
+    assert len(failures) == 3
+    assert summary["manifestSampleCount"] == 4
+    assert summary["attemptedCount"] == 3
+    assert summary["abortedCount"] == 1
+    assert "TASK_EXECUTION_FAILED" in summary["abortReason"]
+
+
+async def test_run_prompt_benchmark_ignores_dynamic_request_id_when_aborting() -> None:
+    samples = load_benchmark_manifest(FIXTURE_MANIFEST_PATH)[:4]
+    request_ids = iter(("request-a", "request-b", "request-c"))
+
+    summary, results, failures = await run_prompt_benchmark(
+        samples=samples,
+        service_factory=lambda _sample: FailedPromptEvalService(
+            message=f"Error code: 401 - 无效的令牌 (request id: {next(request_ids)})"
+        ),
+        provider_metadata={"model": "test", "baseUrl": "test://provider"},
+        provider_names_for_sample=lambda _sample: [],
+        concurrency=3,
+    )
+
+    assert results == []
+    assert len(failures) == 3
+    assert summary["attemptedCount"] == 3
+    assert summary["abortedCount"] == 1
+    assert "<request-id>" in summary["abortReason"]
 
 
 def test_summarize_tokens_by_stage_groups_prompt_and_completion() -> None:

@@ -3,18 +3,26 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import sys
 from pathlib import Path
 
-from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.data.agent_provider_registry import AgentOcrProviderRegistry
+from backlabel_verify_service.bootstrap.service_builder import (
+    build_agent_field_eval_service,
+)
+from backlabel_verify_service.data.agent_env_loader import AgentEnvLoader
+from backlabel_verify_service.data.agent_provider_registry import (
+    AgentOcrProviderRegistry,
+)
+from backlabel_verify_service.data.agent_runtime_settings import (
+    load_agent_runtime_settings,
+)
 from backlabel_verify_service.eval.agent_vlm_verbatim_benchmark import (
     DEFAULT_EVAL_MANIFEST_PATH,
     load_benchmark_manifest,
     run_prompt_benchmark,
     validate_live_samples,
 )
+from backlabel_verify_service.eval.preflight import preflight_passed, run_eval_preflight
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -35,12 +43,21 @@ def _build_parser() -> argparse.ArgumentParser:
         "--concurrency",
         type=int,
         default=None,
-        help="并行样本数，默认读 EVAL_BENCHMARK_CONCURRENCY 或 1",
+        help="并行样本数，默认读 EVAL_BENCHMARK_CONCURRENCY 或 3",
     )
+    parser.add_argument("--profile", default=None, help="Agent Profile 名称，例如 jojo 或 legacy")
+    parser.add_argument("--preflight-only", action="store_true", help="只执行配置、runtime 和远端能力预检")
     return parser
 
 
-async def _main_async(manifest_path: Path, output_path: Path | None, concurrency: int | None) -> int:
+async def _main_async(
+    manifest_path: Path,
+    output_path: Path | None,
+    concurrency: int | None,
+    profile: str | None = None,
+    preflight_only: bool = False,
+) -> int:
+    AgentEnvLoader(repo_root=Path.cwd()).load()
     samples = load_benchmark_manifest(manifest_path)
     validation_errors = validate_live_samples(samples)
     if validation_errors:
@@ -48,39 +65,68 @@ async def _main_async(manifest_path: Path, output_path: Path | None, concurrency
             print(message, file=sys.stderr)
         return 2
 
-    provider_names = [client.provider_name for client in AgentOcrProviderRegistry().list_clients()]
+    settings = load_agent_runtime_settings(profile)
+    preflight_checks = await run_eval_preflight(settings)
+    preflight_payload = [check.to_dict() for check in preflight_checks]
+    if preflight_only or not preflight_passed(preflight_checks):
+        report = {
+            "schemaVersion": "2.0",
+            "profile": settings.active_profile,
+            "preflight": preflight_payload,
+        }
+        _emit_report(report, output_path)
+        return 0 if preflight_only and preflight_passed(preflight_checks) else 2
+
+    shared_clients = AgentOcrProviderRegistry(settings=settings).list_clients()
+    provider_names = [client.provider_name for client in shared_clients]
 
     summary, results, failures = await run_prompt_benchmark(
         samples=samples,
-        service_factory=lambda _sample: VerificationApplicationService.build_agent_field_eval(),
+        service_factory=lambda _sample: build_agent_field_eval_service(
+            agent_runtime_settings=settings,
+            agent_ocr_clients=shared_clients,
+        ),
         provider_metadata={
-            "locatorModel": os.getenv("AGENT_LOCATOR_MODEL")
-            or os.getenv("AGENT_MANAGER_MODEL")
-            or os.getenv("OPENAI_MODEL")
-            or "unknown",
-            "model": os.getenv("AGENT_LOCATOR_MODEL")
-            or os.getenv("AGENT_MANAGER_MODEL")
-            or os.getenv("OPENAI_MODEL")
-            or "unknown",
-            "baseUrl": os.getenv("AGENT_LOCATOR_BASE_URL")
-            or os.getenv("AGENT_MANAGER_BASE_URL")
-            or os.getenv("OPENAI_BASE_URL")
-            or "unknown",
+            "locatorModel": settings.locator.model,
+            "model": settings.locator.model,
+            "baseUrl": settings.locator.base_url,
         },
         provider_names_for_sample=lambda _sample: provider_names,
         concurrency=concurrency,
     )
-    report = {"summary": summary, "results": results, "failures": failures}
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    report = {
+        "schemaVersion": "2.0",
+        "profile": settings.active_profile,
+        "preflight": preflight_payload,
+        "summary": summary,
+        "results": results,
+        "failures": failures,
+    }
+    _emit_report(report, output_path)
+    return 0 if not failures else 1
+
+
+def _emit_report(report: dict[str, object], output_path: Path | None) -> None:
+    serialized = json.dumps(report, ensure_ascii=False, indent=2)
+    print(serialized)
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return 0 if not failures else 1
+        output_path.write_text(serialized + "\n", encoding="utf-8")
 
 
 def main() -> None:
     args = _build_parser().parse_args()
-    raise SystemExit(asyncio.run(_main_async(args.manifest, args.output, args.concurrency)))
+    raise SystemExit(
+        asyncio.run(
+            _main_async(
+                args.manifest,
+                args.output,
+                args.concurrency,
+                args.profile,
+                args.preflight_only,
+            )
+        )
+    )
 
 
 if __name__ == "__main__":

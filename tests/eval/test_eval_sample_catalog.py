@@ -11,7 +11,6 @@ from backlabel_verify_service.eval.eval_sample_catalog import (
     discover_sample_json_paths,
 )
 
-
 SAMPLES_DIR = Path("eval/agent_vlm_verbatim/samples")
 
 

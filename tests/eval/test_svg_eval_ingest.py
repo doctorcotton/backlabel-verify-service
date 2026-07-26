@@ -3,15 +3,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from backlabel_verify_service.eval.svg_eval_ingest import (
     build_manifest_entries,
     load_contract_payload,
     load_field_specs,
     render_svg_to_png_bytes,
 )
-
 
 CONTRACT_SVG = Path("tests/红包电解质水-有糖版-标签-青柠6.0-ZHA-202501223-制表符、取消串联 (2).svg")
 FIELDS_JSON = Path("eval/agent_vlm_verbatim/fields/qingning_sugar_backlabel.fields.json")
