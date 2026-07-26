@@ -1,31 +1,60 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from backlabel_verify_service.application.models import TaskKind, VerificationTask
-from backlabel_verify_service.application.pipeline_registry import PipelineNotSupportedError
-from backlabel_verify_service.application.service import VerificationApplicationService
-from backlabel_verify_service.bootstrap.service_builder import build_default_service
-from backlabel_verify_service.application.use_cases import ExpectedFieldsNotFoundError
+from backlabel_verify_service.application.models import VerificationTask
+from backlabel_verify_service.application.pipeline_registry import (
+    PipelineNotSupportedError,
+)
 from backlabel_verify_service.application.ports import JobQueueSaturatedError
+from backlabel_verify_service.application.service import VerificationApplicationService
+from backlabel_verify_service.application.task_workflow.errors import (
+    ExpectedFieldsNotFoundError,
+)
+from backlabel_verify_service.bootstrap.distributed_runtime import (
+    DistributedRuntimeResources,
+    build_distributed_runtime,
+)
+from backlabel_verify_service.bootstrap.service_builder import build_default_service
 from backlabel_verify_service.data.agent_env_config import (
     backlabel_layout_evidence_max_bytes,
     backlabel_max_upload_bytes,
 )
-from backlabel_verify_service.domain.models import ComparisonRule, ExpectedFieldInput, PipelineProfile
+from backlabel_verify_service.data.runtime_settings import load_runtime_settings
+from backlabel_verify_service.domain.models import (
+    ComparisonRule,
+    ExpectedFieldInput,
+    PipelineProfile,
+)
+from backlabel_verify_service.observability.json_logging import configure_json_logging
+from backlabel_verify_service.presentation.report import (
+    build_structured_report,
+    render_task_report_html,
+)
 from backlabel_verify_service.presentation.schemas import (
     ArtifactReferencePayload,
     TaskPayload,
     VerificationErrorPayload,
     VerificationEvidencePayload,
 )
-from backlabel_verify_service.presentation.report import build_structured_report, render_task_report_html
 
 
-def create_api_router(service: VerificationApplicationService) -> APIRouter:
+class _ServiceHolder:
+    def __init__(self, service: VerificationApplicationService | None = None) -> None:
+        self.service = service
+
+    def __getattr__(self, name: str) -> Any:
+        if self.service is None:
+            raise RuntimeError("应用服务尚未完成启动")
+        return getattr(self.service, name)
+
+
+def create_api_router(service: VerificationApplicationService | _ServiceHolder) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
     @router.get("/health")
@@ -231,8 +260,27 @@ def create_api_router(service: VerificationApplicationService) -> APIRouter:
 
 
 def create_app(service: VerificationApplicationService | None = None) -> FastAPI:
-    resolved_service = service or build_default_service()
-    app = FastAPI(title="Backlabel Verify Service")
+    holder = _ServiceHolder(service)
+    runtime_settings = load_runtime_settings() if service is None else None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        resources: DistributedRuntimeResources | None = None
+        configure_json_logging()
+        if holder.service is None:
+            if runtime_settings is not None and runtime_settings.distributed:
+                resources = build_distributed_runtime(runtime_settings)
+                holder.service = resources.service
+            else:
+                holder.service = build_default_service()
+        app.state.runtime_resources = resources
+        try:
+            yield
+        finally:
+            if resources is not None:
+                await resources.close()
+
+    app = FastAPI(title="Backlabel Verify Service", lifespan=lifespan)
 
     @app.exception_handler(JobQueueSaturatedError)
     async def task_queue_saturated_handler(_request, _error) -> JSONResponse:
@@ -244,9 +292,25 @@ def create_app(service: VerificationApplicationService | None = None) -> FastAPI
 
     @app.get("/metrics")
     async def metrics() -> PlainTextResponse:
-        return PlainTextResponse(resolved_service.render_metrics())
+        return PlainTextResponse(holder.render_metrics())
 
-    app.include_router(create_api_router(resolved_service))
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/ready")
+    async def ready() -> JSONResponse:
+        resources = getattr(app.state, "runtime_resources", None)
+        if resources is None:
+            return JSONResponse({"status": "ok", "checks": {"runtime": "memory"}})
+        checks = await resources.readiness()
+        ready_status = all(status == "ok" for status in checks.values())
+        return JSONResponse(
+            status_code=200 if ready_status else 503,
+            content={"status": "ok" if ready_status else "unavailable", "checks": checks},
+        )
+
+    app.include_router(create_api_router(holder))
     return app
 
 

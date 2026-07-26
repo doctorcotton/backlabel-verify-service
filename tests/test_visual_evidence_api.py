@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from backlabel_verify_service.application.models import TaskKind, TaskStatus, VerificationTask
+from backlabel_verify_service.application.models import (
+    TaskKind,
+    TaskStatus,
+    VerificationTask,
+)
 from backlabel_verify_service.domain.models import (
     ArtifactReference,
     BoundingBox,

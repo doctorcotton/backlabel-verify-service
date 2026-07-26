@@ -4,7 +4,11 @@ import json
 from httpx import ASGITransport, AsyncClient
 
 from backlabel_verify_service.presentation.api import create_app
-from tests.support import RecordingExpectedFieldProvider, StubFieldWorkflowRuntime, build_test_service
+from tests.support import (
+    RecordingExpectedFieldProvider,
+    StubFieldWorkflowRuntime,
+    build_test_service,
+)
 
 PDF_SAMPLE_BYTES = b"%PDF-1.7 fake"
 
@@ -27,6 +31,7 @@ async def test_verify_endpoint_returns_gone_and_points_to_formal_verifications()
 
 
 async def test_pipelines_endpoint_only_returns_agent_block_vlm(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_ACTIVE_PROFILE", "legacy")
     monkeypatch.setenv(
         "AGENT_OCR_PROVIDER_SPECS",
         '[{"name":"vllm_a","baseUrl":"http://127.0.0.1:8787/v1","apiKey":"local-key","model":"mock-a","apiMode":"chat_completions"},{"name":"vllm_b","baseUrl":"http://127.0.0.1:8788/v1","apiKey":"local-key","model":"mock-b","apiMode":"chat_completions"}]',

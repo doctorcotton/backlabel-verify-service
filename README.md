@@ -29,6 +29,10 @@
   - 读取当前任务所属 artifact 内容；报告画布用它加载原图和 `page_layout_plan`
 - `GET /api/v1/pipelines`
   - 返回当前仍受支持的正式能力面
+- `GET /health` / `GET /api/v1/health`
+  - 轻量存活检查，不访问外部依赖
+- `GET /ready`
+  - `distributed` 模式检查 PostgreSQL、Redis 和 OSS；任一异常返回 `503`
 
 ## 输入契约
 
@@ -73,6 +77,25 @@ flowchart LR
 - application 层只编排任务与用例
 - data 层负责 block-vlm runtime、provider fanout、超大 PNG 切块等细节
 
+多 Pod 执行链：
+
+```mermaid
+flowchart LR
+    API["API Pod"] -->|"task + outbox 同事务"| PG[(PostgreSQL)]
+    Relay["Outbox relay"] -->|"FOR UPDATE SKIP LOCKED"| PG
+    Relay --> Stream["Redis Streams"]
+    Stream --> W1["Worker Pod A"]
+    Stream --> W2["Worker Pod B"]
+    W1 --> OSS[(集团 OSS)]
+    W2 --> OSS
+    W1 --> PG
+    W2 --> PG
+```
+
+`BACKLABEL_RUNTIME_MODE=memory` 仅用于单测和本地开发；生产必须显式使用
+`distributed`。API Pod 只提交任务，Worker 消费 Redis consumer group 并执行；任务 lease
+为 180 秒、每 30 秒续租，可重试基础设施错误最多执行 3 次，退避 5 秒和 30 秒。
+
 ## API 示例
 
 ### 正式核对
@@ -107,13 +130,24 @@ uv run python -m pytest
 uv run uvicorn backlabel_verify_service.app:app --reload
 ```
 
+本地分布式集成环境只启动 PostgreSQL、Redis 和 MinIO：
+
+```bash
+docker compose -f compose.integration.yml up -d --wait
+BACKLABEL_DATABASE_URL=postgresql+asyncpg://backlabel:backlabel@127.0.0.1:55432/backlabel \
+  uv run alembic upgrade head
+RUN_DISTRIBUTED_INTEGRATION=1 uv run python -m pytest tests/integration/test_distributed_runtime.py -q
+```
+
 ## 环境配置
 
-Agent 相关能力（manager / referee / OCR provider）通过 `.env.agents.local` 或进程环境变量注入：
+Agent 相关能力通过命名 Profile 注入，`AGENT_ACTIVE_PROFILE=jojo` 默认使用
+`gpt-5.6-terra + responses`。旧 `AGENT_MANAGER_*` 等变量保留一个兼容周期；未选择 Profile
+时会回退并记录弃用日志。生产 `distributed` 模式不会加载仓库内 `.env.agents.local`。
 
 ```bash
 cp .env.agents.example .env.agents.local
-# 编辑 API Key、base URL、AGENT_OCR_PROVIDER_SPECS 等
+# 编辑 AGENT_PROFILE_JOJO_API_KEY 等
 ```
 
 如果使用 OpenAI 兼容的任务执行网关（例如 `https://codex.ai02.cn/v1`），只需把它配置到执行端环境变量；报告页面不需要、也不会读取这个 Token：
@@ -134,17 +168,22 @@ export AGENT_OCR_PROVIDER_SPECS='[{"name":"codex","baseUrl":"https://codex.ai02.
 
 | 变量 | 用途 |
 |---|---|
-| `AGENT_LOCATOR_*` | 字段区域定位（可与 OCR 使用不同模型） |
+| `AGENT_ACTIVE_PROFILE` / `AGENT_PROFILE_<NAME>_*` | 选择并配置 manager、locator、referee 和 OCR Profile |
+| `AGENT_LOCATOR_*` | 旧字段区域定位配置，一个兼容周期后删除 |
 | `AGENT_MANAGER_*` | manager agent / block 规划 |
 | `AGENT_REFEREE_*` | 多 provider 结果裁判 |
 | `AGENT_OCR_PROVIDER_SPECS` | JSON 数组，定义 fanout OCR provider 列表 |
 | `AGENT_DETECT_MAX_SIDE` / `AGENT_OCR_CROP_MAX_SIDE` | 定位/OCR 输入图最长边，控制 token |
 | `AGENT_MAX_OCR_CANDIDATES` | locate 后 OCR 的候选数上限 |
 | `AGENT_REGION_DETECT_CACHE_DIR` | 定位结果磁盘缓存（测评/生产共用） |
-| `EVAL_BENCHMARK_CONCURRENCY` | 测评并行样本数（仅 harness） |
+| `EVAL_BENCHMARK_CONCURRENCY` | 测评并行样本数（仅 harness，默认 3） |
 | `LANGSMITH_*` | 可选 tracing（见下文） |
 | `BACKLABEL_GLYPH_DICTIONARY_PATH` | `glyph-dictionary/v1` 只读版本文件；未配置时使用空字典并全部 REVIEW |
-| `BACKLABEL_MAX_CONCURRENT_TASKS` / `BACKLABEL_MAX_PENDING_TASKS` | 任务并发槽位和等待队列上限，默认 2 / 16 |
+| `BACKLABEL_RUNTIME_MODE` | `memory` 或 `distributed`；生产缺依赖配置时启动失败 |
+| `BACKLABEL_DATABASE_URL` / `BACKLABEL_REDIS_URL` | 多 Pod 任务、outbox、队列和 lease |
+| `BACKLABEL_OSS_*` | 集团 OSS endpoint、bucket、凭据、region 和 key prefix |
+| `BACKLABEL_MAX_CONCURRENT_TASKS` / `BACKLABEL_MAX_PENDING_TASKS` | Redis Lua 全局运行槽位和等待容量 |
+| `BACKLABEL_PROVIDER_CONCURRENCY_LIMITS` | JSON 对象，限制跨 Pod provider 并发租约 |
 | `BACKLABEL_MAX_UPLOAD_BYTES` / `BACKLABEL_LAYOUT_EVIDENCE_MAX_BYTES` | 正式图片和 sidecar 上传上限，默认 100 MiB / 16 MiB |
 
 自动放行只开放给带显式 `fieldKey` 的普通横排字段：语义必须逐字精确一致、PNG SHA 必须匹配、全部轮廓单元必须 eligible，并且字典映射均为已审批单码点。`expectedFullText` 因全页阅读顺序无法可靠证明，固定进入 `REVIEW`。离线字典命令：
@@ -172,6 +211,20 @@ uv run pytest tests/test_agent_vlm_verbatim_eval.py -q
 ./scripts/run_agent_vlm_prompt_eval.sh
 ```
 
+正式真实评测先执行配置、concrete runtime 和每个唯一模型端点的结构化视觉探针；预检失败
+不会创建样本任务：
+
+```bash
+uv run python -m backlabel_verify_service.eval.run_agent_vlm_prompt_eval \
+  --profile jojo --preflight-only
+uv run python -m backlabel_verify_service.eval.run_agent_vlm_prompt_eval \
+  --profile jojo --concurrency 3 --output artifacts/jojo-eval.json
+```
+
+报告 schema 为 `2.0`，区分 `manifestSampleCount`、`attemptedCount`、`successCount`、
+`taskFailureCount`、`recognitionFailureCount` 和 `abortedCount`。模型质量只记录基线，
+不作为单轮随机发布门禁。
+
 Qwen / DashScope 专跑（单 `qwen` provider，避免多 provider 干扰测评）：
 
 ```bash
@@ -195,8 +248,8 @@ export LANGSMITH_PROJECT=backlabel-verify-eval
 
 打开 LangSmith → 对应 Project → Traces，即可看到 `eval_sample` → `field_region_detect` / `provider_ocr` / `field_referee_decide` 等层级。测评 JSON 报告现含 `results[].stageBreakdownMs` 与 `tokenUsage`，可与 LangSmith waterfall 对照。
 
-## 备注
+## 运维交付
 
-- 默认任务仓储仍是内存实现，便于快速迭代
-- artifact 已拆成“索引仓储 + 内容存储”两层
-- `consensus-transcriptions` 当前保持原状，本次没有继续收口
+迁移、API、Worker、relay、readiness 和 Secret/ConfigMap 合同见
+[`docs/distributed-runtime-operations.md`](docs/distributed-runtime-operations.md)。仓库不自动迁移数据库，
+也不创建或覆盖生产 K8s 清单。

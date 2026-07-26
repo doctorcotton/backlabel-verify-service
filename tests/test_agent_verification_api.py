@@ -11,11 +11,12 @@ from backlabel_verify_service.application.models import (
     PlannedChunk,
     ProviderRegionOcrResult,
     SplitChunkArtifact,
+    StageMetricRecord,
 )
+from backlabel_verify_service.application.ports import JobQueueSaturatedError
 from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.presentation.api import create_app
-from backlabel_verify_service.application.ports import JobQueueSaturatedError
 
 
 class StubBlockWorkflowRuntime:
@@ -89,39 +90,11 @@ class StubBlockWorkflowRuntime:
                 )
             ],
             manager_notes="agent-finished",
-            stage_metric_payloads=[
-                {
-                    "stage_name": "page_layout_plan",
-                    "provider_name": "block-manager-agent",
-                    "status": "succeeded",
-                    "duration_ms": 2.0,
-                    "block_id": None,
-                    "round_index": None,
-                },
-                {
-                    "stage_name": "block_split_execute",
-                    "provider_name": "pillow-block-split-executor",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": None,
-                    "round_index": None,
-                },
-                {
-                    "stage_name": "block_region_ocr",
-                    "provider_name": "vllm_a",
-                    "status": "succeeded",
-                    "duration_ms": 3.0,
-                    "block_id": "ingredients",
-                    "round_index": None,
-                },
-                {
-                    "stage_name": "block_referee_decision",
-                    "provider_name": "block-referee",
-                    "status": "succeeded",
-                    "duration_ms": 1.0,
-                    "block_id": "ingredients",
-                    "round_index": None,
-                },
+            stage_metrics=[
+                StageMetricRecord("page_layout_plan", "block-manager-agent", "succeeded", 2.0),
+                StageMetricRecord("block_split_execute", "pillow-block-split-executor", "succeeded", 1.0),
+                StageMetricRecord("block_region_ocr", "vllm_a", "succeeded", 3.0, block_id="ingredients"),
+                StageMetricRecord("block_referee_decision", "block-referee", "succeeded", 1.0, block_id="ingredients"),
             ],
         )
 
