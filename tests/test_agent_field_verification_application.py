@@ -153,6 +153,11 @@ async def test_agent_field_verification_task_exposes_audit_artifacts() -> None:
     assert capture_plan.summary["fieldCount"] == 1
     assert provider_matrix.summary["providerAudit"][0]["rawText"] == "C00L"
     assert provider_matrix.summary["providerAudit"][0]["auditedText"] == "COOL"
+    assert provider_matrix.summary["providerAudit"][0]["confidence"] == 0.93
+    assert provider_matrix.summary["providerAudit"][0]["rationale"] == "像素裁决后修正"
+    assert provider_matrix.summary["providerAudit"][0]["errorMessage"] is None
     assert provider_matrix.summary["providerAudit"][0]["auditTriggered"] is True
     assert field_referee.summary["auditApplied"] is True
     assert field_referee.summary["rawRecognizedText"] == "C00L"
+    assert field_referee.summary["recognizedText"] == "COOL"
+    assert field_referee.summary["decisionReason"] == "pixel_audit_corrected:1:0.93"

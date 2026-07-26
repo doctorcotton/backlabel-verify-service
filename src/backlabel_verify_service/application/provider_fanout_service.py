@@ -24,6 +24,7 @@ class ProviderFanoutResponse:
     completion_tokens: int | None = None
     token_logprobs: list[TokenLogprob] = field(default_factory=list)
     supports_logprobs: bool = False
+    request_id: str | None = None
     provider_tier: str = "unknown"
     circuit_state: str = "unavailable"
     inflight: int = 0
@@ -174,6 +175,7 @@ class ProviderFanoutService:
                 completion_tokens=response.completion_tokens,
                 token_logprobs=response.token_logprobs,
                 supports_logprobs=response.supports_logprobs,
+                request_id=response.request_id,
                 **self._provider_snapshot(provider),
             ),
             StageMetric(

@@ -395,6 +395,9 @@ class AgentOrchestratorUseCase:
                             "providerResults": [
                                 {
                                     "providerName": result.provider_name,
+                                    "providerRequestId": result.provider_request_id,
+                                    "providerOutputPreview": result.provider_output_preview,
+                                    "providerOutputSha256": result.provider_output_sha256,
                                     "rawText": result.raw_text,
                                     "auditedText": result.text,
                                     "text": result.text,
@@ -416,12 +419,32 @@ class AgentOrchestratorUseCase:
                     summary={
                         "fieldKey": execution.field_plan.field_key,
                         "candidateId": matrix.candidate.candidate_id,
+                        "candidateScore": matrix.candidate.score,
+                        "candidateBoundingBox": {
+                            "left": matrix.candidate.bounding_box.left,
+                            "top": matrix.candidate.bounding_box.top,
+                            "width": matrix.candidate.bounding_box.width,
+                            "height": matrix.candidate.bounding_box.height,
+                        },
+                        "cropError": matrix.crop_error,
                         "providerCount": len(matrix.provider_results),
                         "providerAudit": [
                             {
                                 "providerName": result.provider_name,
+                                "providerRequestId": result.provider_request_id,
+                                "providerOutputPreview": result.provider_output_preview,
+                                "providerOutputSha256": result.provider_output_sha256,
                                 "rawText": result.raw_text,
                                 "auditedText": result.text,
+                                "normalizedText": result.normalized_text,
+                                "confidence": result.confidence,
+                                "rationale": result.rationale,
+                                "errorMessage": result.error_message,
+                                "providerTier": result.provider_tier,
+                                "circuitState": result.circuit_state,
+                                "providerInflight": result.provider_inflight,
+                                "providerWaitTimeoutCount": result.provider_wait_timeout_count,
+                                "providerWaitMs": result.provider_wait_ms,
                                 "auditTriggered": bool(result.audit_flags),
                                 "auditFlags": result.audit_flags,
                                 "auditEvents": result.pixel_refine_events,
@@ -454,7 +477,21 @@ class AgentOrchestratorUseCase:
                 always_include=True,
                 summary={
                     "fieldKey": execution.decision.field_key,
+                    "recognizedText": execution.decision.recognized_text,
                     "selectedProviderName": execution.decision.selected_provider_name,
+                    "selectedCandidateId": execution.decision.selected_candidate_id,
+                    "decisionReason": execution.decision.decision_reason,
+                    "confidence": execution.decision.confidence,
+                    "boundingBox": (
+                        {
+                            "left": execution.decision.bounding_box.left,
+                            "top": execution.decision.bounding_box.top,
+                            "width": execution.decision.bounding_box.width,
+                            "height": execution.decision.bounding_box.height,
+                        }
+                        if execution.decision.bounding_box is not None
+                        else None
+                    ),
                     "auditApplied": execution.decision.audit_applied,
                     "rawRecognizedText": execution.decision.raw_recognized_text,
                 },

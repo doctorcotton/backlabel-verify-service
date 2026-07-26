@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from time import perf_counter
 from typing import Any
 
@@ -221,6 +222,13 @@ class OpenAiAgentsFieldWorkflowRuntime:
         )
         provider_results: list[ProviderRegionOcrResult] = []
         for response in responses:
+            provider_output = response.output_text or ""
+            provider_output_preview = provider_output[:2000]
+            provider_output_sha256 = (
+                hashlib.sha256(provider_output.encode("utf-8")).hexdigest()
+                if response.output_text is not None
+                else None
+            )
             if response.error_message is not None:
                 provider_results.append(
                     ProviderRegionOcrResult(
@@ -235,6 +243,9 @@ class OpenAiAgentsFieldWorkflowRuntime:
                         provider_inflight=getattr(response, "inflight", 0),
                         provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
                         provider_wait_ms=getattr(response, "wait_ms", 0.0),
+                        provider_request_id=getattr(response, "request_id", None),
+                        provider_output_preview=provider_output_preview,
+                        provider_output_sha256=provider_output_sha256,
                     )
                 )
                 continue
@@ -254,6 +265,9 @@ class OpenAiAgentsFieldWorkflowRuntime:
                         provider_inflight=getattr(response, "inflight", 0),
                         provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
                         provider_wait_ms=getattr(response, "wait_ms", 0.0),
+                        provider_request_id=getattr(response, "request_id", None),
+                        provider_output_preview=provider_output_preview,
+                        provider_output_sha256=provider_output_sha256,
                     )
                 )
                 continue
@@ -270,11 +284,15 @@ class OpenAiAgentsFieldWorkflowRuntime:
                     provider_inflight=getattr(response, "inflight", 0),
                     provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
                     provider_wait_ms=getattr(response, "wait_ms", 0.0),
+                    provider_request_id=getattr(response, "request_id", None),
+                    provider_output_preview=provider_output_preview,
+                    provider_output_sha256=provider_output_sha256,
                 )
             )
         audited_results: list[ProviderRegionOcrResult] = []
         for result, response in zip(provider_results, responses, strict=False):
-            if response.error_message is not None:
+            # Provider 调用失败或结构化解析失败时保留原始错误，不能让审计阶段重建结果后丢失。
+            if result.error_message is not None:
                 audited_results.append(result)
                 continue
             audited_result, audit_metric_payloads = await self._field_ambiguity_audit_service.audit_provider_result(
@@ -295,6 +313,9 @@ class OpenAiAgentsFieldWorkflowRuntime:
                 provider_inflight=result.provider_inflight,
                 provider_wait_timeout_count=result.provider_wait_timeout_count,
                 provider_wait_ms=result.provider_wait_ms,
+                provider_request_id=result.provider_request_id,
+                provider_output_preview=result.provider_output_preview,
+                provider_output_sha256=result.provider_output_sha256,
             )
             audited_results.append(audited_result)
             stage_metrics.extend(audit_metric_payloads)

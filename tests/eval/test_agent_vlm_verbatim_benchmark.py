@@ -7,8 +7,18 @@ from backlabel_verify_service.application.models import (
     TaskStatus,
     VerificationTask,
 )
-from backlabel_verify_service.domain.models import PipelineProfile, VerificationError
+from backlabel_verify_service.domain.models import (
+    BoundingBox,
+    ComparisonRule,
+    PipelineProfile,
+    VerificationError,
+    VerificationStatus,
+)
 from backlabel_verify_service.eval.agent_vlm_verbatim_benchmark import (
+    REPORT_SCHEMA_VERSION,
+    BenchmarkSample,
+    _classify_quality_failure,
+    _sample_contract_diagnostics,
     _summarize_tokens_by_stage,
     load_benchmark_manifest,
     run_prompt_benchmark,
@@ -79,7 +89,7 @@ async def test_run_prompt_benchmark_serializes_verification_error_without_model_
     )
 
     assert summary["sampleCount"] == 0
-    assert summary["schemaVersion"] == "2.0"
+    assert summary["schemaVersion"] == REPORT_SCHEMA_VERSION
     assert summary["manifestSampleCount"] == 1
     assert summary["attemptedCount"] == 1
     assert summary["successCount"] == 0
@@ -152,3 +162,71 @@ def test_summarize_tokens_by_stage_groups_prompt_and_completion() -> None:
     assert rows[0]["promptTokens"] == 150
     assert rows[0]["completionTokens"] == 30
     assert rows[0]["totalTokens"] == 180
+
+
+def test_classify_quality_failure_distinguishes_empty_provider_text() -> None:
+    category = _classify_quality_failure(
+        failed_checks=["recognized_text", "verification_status"],
+        provider_diagnostics=[
+            {
+                "providerName": "jojo-ocr",
+                "rawText": "",
+                "auditedText": "",
+                "errorMessage": None,
+                "rationale": "model_returned_empty_text",
+            }
+        ],
+        dataset_diagnostics=[],
+    )
+
+    assert category == "provider_empty_text"
+
+    empty_contract_category = _classify_quality_failure(
+        failed_checks=["recognized_text"],
+        provider_diagnostics=[
+            {
+                "providerName": "jojo-ocr",
+                "rawText": None,
+                "auditedText": "",
+                "errorMessage": "provider OCR 输出文字为空",
+                "rationale": "provider_output_invalid",
+            }
+        ],
+        dataset_diagnostics=[],
+    )
+    invalid_json_category = _classify_quality_failure(
+        failed_checks=["recognized_text"],
+        provider_diagnostics=[
+            {
+                "providerName": "jojo-ocr",
+                "errorMessage": "provider OCR 输出不是合法 JSON",
+                "rationale": "provider_output_invalid",
+            }
+        ],
+        dataset_diagnostics=[],
+    )
+
+    assert empty_contract_category == "provider_empty_text"
+    assert invalid_json_category == "provider_output_invalid"
+
+
+def test_sample_contract_diagnostics_separates_error_and_placeholder_warning() -> None:
+    sample = BenchmarkSample(
+        sample_id="bad-pass",
+        image_path=Path("fixture.png"),
+        field_key="ingredients",
+        golden_visible_text="图上文字",
+        expected_text="错误期望",
+        comparison_rule=ComparisonRule.VERBATIM_MATCH,
+        expected_status=VerificationStatus.PASS,
+        golden_bounding_box=BoundingBox(left=0, top=0, width=1, height=1),
+        tags=(),
+    )
+
+    diagnostics = _sample_contract_diagnostics(sample)
+
+    assert {item["code"] for item in diagnostics} == {
+        "PASS_TEXT_CONTRACT_MISMATCH",
+        "PLACEHOLDER_GOLDEN_BOUNDING_BOX",
+    }
+    assert {item["severity"] for item in diagnostics} == {"error", "warning"}

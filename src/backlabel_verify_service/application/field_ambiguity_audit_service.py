@@ -56,6 +56,9 @@ class FieldAmbiguityAuditService:
         provider_inflight: int = 0,
         provider_wait_timeout_count: int = 0,
         provider_wait_ms: float = 0.0,
+        provider_request_id: str | None = None,
+        provider_output_preview: str | None = None,
+        provider_output_sha256: str | None = None,
     ) -> tuple[ProviderRegionOcrResult, list[StageMetricRecord]]:
         stage_metrics: list[StageMetricRecord] = []
         scan_started_at = perf_counter()
@@ -87,6 +90,9 @@ class FieldAmbiguityAuditService:
             provider_inflight=provider_inflight,
             provider_wait_timeout_count=provider_wait_timeout_count,
             provider_wait_ms=provider_wait_ms,
+            provider_request_id=provider_request_id,
+            provider_output_preview=provider_output_preview,
+            provider_output_sha256=provider_output_sha256,
         )
         if not flags or refiner is None:
             if flags and refiner is None:
@@ -425,4 +431,7 @@ class FieldAmbiguityAuditService:
             provider_inflight=result.provider_inflight,
             provider_wait_timeout_count=result.provider_wait_timeout_count,
             provider_wait_ms=result.provider_wait_ms,
+            provider_request_id=result.provider_request_id,
+            provider_output_preview=result.provider_output_preview,
+            provider_output_sha256=result.provider_output_sha256,
         )

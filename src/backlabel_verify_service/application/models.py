@@ -368,6 +368,9 @@ class ProviderRegionOcrResult:
     provider_inflight: int = 0
     provider_wait_timeout_count: int = 0
     provider_wait_ms: float = 0.0
+    provider_request_id: str | None = None
+    provider_output_preview: str | None = None
+    provider_output_sha256: str | None = None
 
 
 @dataclass(slots=True, frozen=True)

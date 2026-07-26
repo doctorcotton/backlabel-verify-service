@@ -49,7 +49,10 @@ class _SuccessVisionClient:
 
     async def generate_json(self, request: VisionModelRequest) -> VisionModelResponse:
         del request
-        return VisionModelResponse(output_text='{"text":"净含量：600mL","confidence":0.95,"rationale":"clear"}')
+        return VisionModelResponse(
+            output_text='{"text":"净含量：600mL","confidence":0.95,"rationale":"clear"}',
+            request_id="req-success-1",
+        )
 
 
 class _AmbiguousVisionClient:
@@ -118,6 +121,7 @@ async def test_provider_fanout_isolates_single_provider_failure(request_payload:
     assert by_name["failing-provider"].error_message == "provider timeout"
     assert by_name["failing-provider"].output_text is None
     assert by_name["success-provider"].output_text is not None
+    assert by_name["success-provider"].request_id == "req-success-1"
     assert {metric.status for metric in metrics} == {"failed", "succeeded"}
 
 

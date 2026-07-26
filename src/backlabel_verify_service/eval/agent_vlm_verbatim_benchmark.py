@@ -25,6 +25,7 @@ from backlabel_verify_service.observability.langsmith_tracing import (
 
 DEFAULT_EVAL_MANIFEST_PATH = Path("eval/agent_vlm_verbatim/manifest.json")
 MIN_LIVE_IMAGE_DIMENSION = 32
+REPORT_SCHEMA_VERSION = "2.1"
 _REQUEST_ID_PATTERN = re.compile(
     r"(?i)(request[\s_-]*id\s*[:=]\s*)[^)'\"\s,}]+"
 )
@@ -65,18 +66,160 @@ def _compute_tag_pass_rate(results: list[dict[str, object]], tag: str) -> float:
     return len(passed) / len(tagged_results)
 
 
-def _extract_audit_summaries(artifacts) -> list[dict[str, object]]:
+def _extract_provider_diagnostics(artifacts) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for artifact in artifacts:
         if artifact.stage_name != "field_provider_matrix":
             continue
-        provider_audit = artifact.summary.get("providerAudit") if isinstance(artifact.summary, dict) else None
+        summary = artifact.summary if isinstance(artifact.summary, dict) else {}
+        provider_audit = summary.get("providerAudit")
         if not isinstance(provider_audit, list):
             continue
         for item in provider_audit:
             if isinstance(item, dict):
-                rows.append(item)
+                rows.append(
+                    {
+                        "candidateId": summary.get("candidateId"),
+                        "candidateScore": summary.get("candidateScore"),
+                        "candidateBoundingBox": summary.get("candidateBoundingBox"),
+                        "cropError": summary.get("cropError"),
+                        **item,
+                    }
+                )
     return rows
+
+
+def _extract_referee_diagnostic(artifacts) -> dict[str, object] | None:
+    for artifact in artifacts:
+        if artifact.stage_name != "field_referee_decision":
+            continue
+        if isinstance(artifact.summary, dict):
+            return dict(artifact.summary)
+    return None
+
+
+def _sample_contract_diagnostics(sample: BenchmarkSample) -> list[dict[str, str]]:
+    diagnostics: list[dict[str, str]] = []
+    if not sample.golden_visible_text:
+        diagnostics.append(
+            {
+                "severity": "error",
+                "code": "EMPTY_GOLDEN_VISIBLE_TEXT",
+                "message": "goldenVisibleText 为空，无法计算识别准确率",
+            }
+        )
+    if not sample.expected_text:
+        diagnostics.append(
+            {
+                "severity": "error",
+                "code": "EMPTY_EXPECTED_TEXT",
+                "message": "expectedText 为空，无法计算核对结果",
+            }
+        )
+    if (
+        sample.expected_status == VerificationStatus.PASS
+        and sample.expected_text != sample.golden_visible_text
+    ):
+        diagnostics.append(
+            {
+                "severity": "error",
+                "code": "PASS_TEXT_CONTRACT_MISMATCH",
+                "message": "PASS 样本的 expectedText 与 goldenVisibleText 不一致",
+            }
+        )
+    bbox = sample.golden_bounding_box
+    if bbox.width <= 0 or bbox.height <= 0:
+        diagnostics.append(
+            {
+                "severity": "error",
+                "code": "INVALID_GOLDEN_BOUNDING_BOX",
+                "message": "goldenBoundingBox 的宽高必须大于 0",
+            }
+        )
+    elif bbox.left == 0 and bbox.top == 0 and bbox.width == 1 and bbox.height == 1:
+        diagnostics.append(
+            {
+                "severity": "warning",
+                "code": "PLACEHOLDER_GOLDEN_BOUNDING_BOX",
+                "message": "goldenBoundingBox 仍为占位值，只能可靠评估 PASS 文本，不能评估真实定位",
+            }
+        )
+    return diagnostics
+
+
+def collect_dataset_diagnostics(samples: list[BenchmarkSample]) -> list[dict[str, object]]:
+    return [
+        {
+            "sampleId": sample.sample_id,
+            "fieldKey": sample.field_key,
+            **diagnostic,
+        }
+        for sample in samples
+        for diagnostic in _sample_contract_diagnostics(sample)
+    ]
+
+
+def _failed_quality_checks(
+    *,
+    recognized_ok: bool,
+    status_ok: bool,
+    diffs_ok: bool,
+    diff_spans_ok: bool,
+    bbox_ok: bool,
+) -> list[str]:
+    checks = {
+        "recognized_text": recognized_ok,
+        "verification_status": status_ok,
+        "character_diffs": diffs_ok,
+        "diff_spans_location": diff_spans_ok,
+        "bounding_box": bbox_ok,
+    }
+    return [name for name, passed in checks.items() if not passed]
+
+
+def _classify_quality_failure(
+    *,
+    failed_checks: list[str],
+    provider_diagnostics: list[dict[str, object]],
+    dataset_diagnostics: list[dict[str, str]],
+) -> str:
+    if any(item.get("severity") == "error" for item in dataset_diagnostics):
+        return "dataset_contract_error"
+    if "recognized_text" in failed_checks:
+        if not provider_diagnostics:
+            return "provider_diagnostics_missing"
+        provider_errors = [
+            item
+            for item in provider_diagnostics
+            if str(item.get("errorMessage") or "").strip()
+        ]
+        if provider_errors:
+            if any(
+                "输出文字为空" in str(item.get("errorMessage") or "")
+                for item in provider_errors
+            ):
+                return "provider_empty_text"
+            invalid_output = any(
+                item.get("rationale") == "provider_output_invalid"
+                for item in provider_errors
+            )
+            return "provider_output_invalid" if invalid_output else "provider_execution_error"
+        provider_texts = [
+            str(item.get("auditedText") or item.get("rawText") or "").strip()
+            for item in provider_diagnostics
+        ]
+        if not any(provider_texts):
+            return "provider_empty_text"
+        return "recognition_text_mismatch"
+    if "verification_status" in failed_checks:
+        return "verification_decision_mismatch"
+    if "character_diffs" in failed_checks:
+        return "character_diff_mismatch"
+    if "diff_spans_location" in failed_checks:
+        return "diff_location_mismatch"
+    if "bounding_box" in failed_checks:
+        return "bounding_box_mismatch"
+    return "quality_mismatch_unknown"
 
 
 def _extract_pixel_refine_summary(stage_breakdown: list[dict[str, object]]) -> tuple[float, dict[str, int]]:
@@ -271,27 +414,29 @@ async def _run_benchmark_sample(
         for artifact in finished_task.artifacts
         if artifact.stage_name == "agent_prompt_manifest"
     )
-    audit_summaries = _extract_audit_summaries(finished_task.artifacts)
+    provider_diagnostics = _extract_provider_diagnostics(finished_task.artifacts)
+    referee_diagnostic = _extract_referee_diagnostic(finished_task.artifacts)
     audit_events = [
         event
-        for summary in audit_summaries
+        for summary in provider_diagnostics
         for event in summary.get("auditEvents", [])
         if isinstance(event, dict)
     ]
     audit_flags = [
         flag
-        for summary in audit_summaries
+        for summary in provider_diagnostics
         for flag in summary.get("auditFlags", [])
         if isinstance(flag, dict)
     ]
     unresolved_ambiguities = [
         str(value)
-        for summary in audit_summaries
+        for summary in provider_diagnostics
         for value in summary.get("unresolvedAmbiguities", [])
     ]
-    ambiguity_triggered = any(bool(summary.get("auditTriggered")) for summary in audit_summaries)
+    ambiguity_triggered = any(bool(summary.get("auditTriggered")) for summary in provider_diagnostics)
     ambiguity_resolved = ambiguity_triggered and not unresolved_ambiguities
     pixel_refine_wall_ms, pixel_refine_token_usage = _extract_pixel_refine_summary(stage_breakdown)
+    dataset_diagnostics = _sample_contract_diagnostics(sample)
     expected_diffs = build_character_diffs(sample.expected_text, sample.golden_visible_text)
     recognized_ok = item.recognized_text == sample.golden_visible_text
     status_ok = item.status == sample.expected_status
@@ -309,11 +454,26 @@ async def _run_benchmark_sample(
     )
 
     sample_ok = all([recognized_ok, status_ok, diffs_ok, diff_spans_ok, bbox_ok])
+    failed_checks = _failed_quality_checks(
+        recognized_ok=recognized_ok,
+        status_ok=status_ok,
+        diffs_ok=diffs_ok,
+        diff_spans_ok=diff_spans_ok,
+        bbox_ok=bbox_ok,
+    )
     failure: dict[str, object] | None = None
     if not sample_ok:
+        failure_category = _classify_quality_failure(
+            failed_checks=failed_checks,
+            provider_diagnostics=provider_diagnostics,
+            dataset_diagnostics=dataset_diagnostics,
+        )
         failure = {
             "failureType": "recognition_mismatch",
+            "failureCategory": failure_category,
+            "failedChecks": failed_checks,
             "sampleId": sample.sample_id,
+            "fieldKey": sample.field_key,
             "goldenVisibleText": sample.golden_visible_text,
             "recognizedText": item.recognized_text,
             "expectedText": sample.expected_text,
@@ -324,6 +484,9 @@ async def _run_benchmark_sample(
             "diffSpans": item.mismatch_location.diff_spans if item.mismatch_location is not None else None,
             "selectedProviderName": item.evidence.provider_name if item.evidence is not None else None,
             "providerNames": provider_names_for_sample(sample) if callable(provider_names_for_sample) else [],
+            "providerDiagnostics": provider_diagnostics,
+            "refereeDiagnostic": referee_diagnostic,
+            "datasetDiagnostics": dataset_diagnostics,
             "elapsedMs": round(elapsed_ms, 3),
             "stageBreakdownMs": stage_breakdown,
             "tokenUsage": token_usage,
@@ -338,6 +501,7 @@ async def _run_benchmark_sample(
 
     result = {
         "sampleId": sample.sample_id,
+        "fieldKey": sample.field_key,
         "tags": list(sample.tags),
         "recognizedOk": recognized_ok,
         "statusOk": status_ok,
@@ -347,6 +511,9 @@ async def _run_benchmark_sample(
         "promptManifestDigest": prompt_manifest_summary["manifestDigest"],
         "promptSha256ByName": prompt_manifest_summary.get("promptSha256ByName"),
         "providerNames": provider_names_for_sample(sample) if callable(provider_names_for_sample) else [],
+        "providerDiagnostics": provider_diagnostics,
+        "refereeDiagnostic": referee_diagnostic,
+        "datasetDiagnostics": dataset_diagnostics,
         "model": provider_metadata["model"],
         "baseUrl": provider_metadata["baseUrl"],
         "elapsedMs": round(elapsed_ms, 3),
@@ -463,6 +630,11 @@ async def run_prompt_benchmark(
     aborted_count = len(samples) - attempted_count
     task_failure_count = sum(1 for failure in failures if failure.get("failureType") == "task_error")
     recognition_failure_count = sum(1 for failure in failures if failure.get("failureType") == "recognition_mismatch")
+    failure_category_counts: dict[str, int] = defaultdict(int)
+    for failure in failures:
+        category = failure.get("failureCategory")
+        if category:
+            failure_category_counts[str(category)] += 1
     referee_invoked_count = sum(1 for item in results if item.get("refereeInvoked"))
     langsmith_project = os.getenv("LANGSMITH_PROJECT")
     tokens_by_stage = _summarize_tokens_by_stage(all_stage_metrics)
@@ -470,8 +642,9 @@ async def run_prompt_benchmark(
     sample_count_for_tokens = len(results) + sum(
         1 for failure in failures if failure.get("tokenUsage")
     )
+    dataset_diagnostics = collect_dataset_diagnostics(samples)
     summary = {
-        "schemaVersion": "2.0",
+        "schemaVersion": REPORT_SCHEMA_VERSION,
         "manifestSampleCount": len(samples),
         "attemptedCount": attempted_count,
         "successCount": total,
@@ -480,6 +653,19 @@ async def run_prompt_benchmark(
         "sampleCount": total,
         "taskFailureCount": task_failure_count,
         "recognitionFailureCount": recognition_failure_count,
+        "failureCategoryCounts": dict(sorted(failure_category_counts.items())),
+        "providerEmptyTextCount": failure_category_counts.get("provider_empty_text", 0),
+        "providerExecutionErrorCount": (
+            failure_category_counts.get("provider_execution_error", 0)
+            + failure_category_counts.get("provider_output_invalid", 0)
+        ),
+        "datasetErrorCount": sum(
+            1 for item in dataset_diagnostics if item.get("severity") == "error"
+        ),
+        "datasetWarningCount": sum(
+            1 for item in dataset_diagnostics if item.get("severity") == "warning"
+        ),
+        "datasetDiagnostics": dataset_diagnostics,
         "refereeInvokedCount": referee_invoked_count,
         "benchmarkConcurrency": max(1, resolved_concurrency),
         "totalWallMs": round(total_wall_ms, 3),

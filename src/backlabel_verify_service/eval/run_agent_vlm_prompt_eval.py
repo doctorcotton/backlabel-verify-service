@@ -18,6 +18,8 @@ from backlabel_verify_service.data.agent_runtime_settings import (
 )
 from backlabel_verify_service.eval.agent_vlm_verbatim_benchmark import (
     DEFAULT_EVAL_MANIFEST_PATH,
+    REPORT_SCHEMA_VERSION,
+    collect_dataset_diagnostics,
     load_benchmark_manifest,
     run_prompt_benchmark,
     validate_live_samples,
@@ -59,6 +61,7 @@ async def _main_async(
 ) -> int:
     AgentEnvLoader(repo_root=Path.cwd()).load()
     samples = load_benchmark_manifest(manifest_path)
+    dataset_diagnostics = collect_dataset_diagnostics(samples)
     validation_errors = validate_live_samples(samples)
     if validation_errors:
         for message in validation_errors:
@@ -70,9 +73,10 @@ async def _main_async(
     preflight_payload = [check.to_dict() for check in preflight_checks]
     if preflight_only or not preflight_passed(preflight_checks):
         report = {
-            "schemaVersion": "2.0",
+            "schemaVersion": REPORT_SCHEMA_VERSION,
             "profile": settings.active_profile,
             "preflight": preflight_payload,
+            "datasetDiagnostics": dataset_diagnostics,
         }
         _emit_report(report, output_path)
         return 0 if preflight_only and preflight_passed(preflight_checks) else 2
@@ -95,9 +99,10 @@ async def _main_async(
         concurrency=concurrency,
     )
     report = {
-        "schemaVersion": "2.0",
+        "schemaVersion": REPORT_SCHEMA_VERSION,
         "profile": settings.active_profile,
         "preflight": preflight_payload,
+        "datasetDiagnostics": dataset_diagnostics,
         "summary": summary,
         "results": results,
         "failures": failures,

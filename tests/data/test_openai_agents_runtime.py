@@ -126,6 +126,7 @@ class _StubProviderResponse:
     provider_name: str
     output_text: str | None
     error_message: str | None = None
+    request_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -154,6 +155,7 @@ class StubProviderFanoutService:
                 _StubProviderResponse(
                     provider_name="kimi",
                     output_text='{"text":"配料：饮用水，白砂糖","confidence":0.97,"rationale":"字符清晰"}',
+                    request_id="req-kimi-1",
                 )
             ],
             [
@@ -163,6 +165,29 @@ class StubProviderFanoutService:
                     status="succeeded",
                     duration_ms=5.0,
                     block_id=block_id,
+                )
+            ],
+        )
+
+
+class InvalidOutputProviderFanoutService(StubProviderFanoutService):
+    async def execute(self, **kwargs):
+        del kwargs
+        return (
+            [
+                _StubProviderResponse(
+                    provider_name="kimi",
+                    output_text="这不是约定的 JSON",
+                    request_id="req-invalid-1",
+                )
+            ],
+            [
+                _StubStageMetric(
+                    stage_name="field_provider_matrix",
+                    provider_name="kimi",
+                    status="succeeded",
+                    duration_ms=5.0,
+                    block_id="ingredients",
                 )
             ],
         )
@@ -236,7 +261,61 @@ async def test_field_runtime_consumes_document_prefetched_capture_without_manage
 
     assert execution.decision.recognized_text == "配料：饮用水，白砂糖"
     assert [result.provider_name for result in execution.decision.provider_results] == ["kimi"]
+    provider_result = execution.decision.provider_results[0]
+    assert provider_result.provider_request_id == "req-kimi-1"
+    assert provider_result.provider_output_preview == (
+        '{"text":"配料：饮用水，白砂糖","confidence":0.97,"rationale":"字符清晰"}'
+    )
+    assert provider_result.provider_output_sha256 is not None
     assert execution.manager_notes == "document_capture:prefetched"
+
+
+async def test_field_runtime_preserves_invalid_provider_output_diagnostic() -> None:
+    runtime = OpenAiAgentsFieldWorkflowRuntime(
+        prompt_registry=StubPromptRegistry(),
+        model_config=_AgentModelConfig(
+            api_key="test-key",
+            base_url="https://example.test/v1",
+            model="test-model",
+            api_mode="responses",
+            timeout_seconds=30.0,
+        ),
+        providers=[],
+        provider_fanout_service=InvalidOutputProviderFanoutService(),
+        field_decision_service=StubFieldDecisionService(),
+        field_ambiguity_audit_service=FieldAmbiguityAuditService(
+            glyph_window_localizer=ProjectionGlyphWindowLocalizer(),
+            enabled=False,
+        ),
+        glyph_pixel_refiners={},
+    )
+    candidate = RegionCandidate(
+        candidate_id="ingredients-candidate",
+        bounding_box=BoundingBox(left=10, top=20, width=120, height=40),
+        score=0.98,
+        rationale="字段正文区域",
+    )
+    crop = await StubLosslessRegionCropper().crop(
+        image_bytes=b"page-image",
+        image_mime_type="image/png",
+        candidate=candidate,
+    )
+
+    execution = await runtime.run_field(
+        field_capture=PreparedFieldCapture(
+            field_plan=AgentFieldPlan(field_key="ingredients"),
+            candidate_attempts=[[candidate]],
+            planned_captures=[PlannedFieldCapture(candidate=candidate, crop=crop)],
+        ),
+        trace_id="trace_invalid",
+        debug=True,
+    )
+
+    provider_result = execution.decision.provider_results[0]
+    assert provider_result.rationale == "provider_output_invalid"
+    assert provider_result.error_message is not None
+    assert provider_result.provider_request_id == "req-invalid-1"
+    assert provider_result.provider_output_preview == "这不是约定的 JSON"
 
 
 async def test_document_capture_runtime_builds_typed_metrics_and_deduplicates_candidates() -> None:

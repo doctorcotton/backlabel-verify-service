@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from backlabel_verify_service.application.models import (
@@ -120,6 +121,32 @@ class StubFieldWorkflowRuntime:
         return [primary, secondary]
 
 
+class EmptyTextFieldWorkflowRuntime(StubFieldWorkflowRuntime):
+    async def run_field(self, **kwargs) -> FieldAgentExecution:
+        execution = await super().run_field(**kwargs)
+        empty_result = ProviderRegionOcrResult(
+            provider_name="jojo-ocr",
+            text="",
+            confidence=0.0,
+            rationale="model_returned_empty_text",
+            normalized_text="",
+            raw_text="",
+        )
+        matrix = replace(execution.candidate_matrices[0], provider_results=[empty_result])
+        decision = replace(
+            execution.decision,
+            recognized_text="",
+            confidence=0.0,
+            decision_reason="agent_no_usable_provider_text",
+            selected_candidate_id=None,
+            selected_provider_name=None,
+            bounding_box=None,
+            provider_results=[empty_result],
+            raw_recognized_text="",
+        )
+        return replace(execution, candidate_matrices=[matrix], decision=decision)
+
+
 async def test_agent_vlm_verbatim_fixture_eval_generates_stable_metrics() -> None:
     samples = load_benchmark_manifest(FIXTURE_MANIFEST_PATH)
 
@@ -149,3 +176,31 @@ async def test_agent_vlm_verbatim_fixture_eval_generates_stable_metrics() -> Non
     assert summary["per_tag_pass_rate"]["typo"] == 1.0
     assert summary["per_tag_pass_rate"]["review"] == 1.0
     assert not failures
+
+
+async def test_agent_vlm_report_explains_provider_empty_text() -> None:
+    sample = load_benchmark_manifest(FIXTURE_MANIFEST_PATH)[0]
+
+    summary, results, failures = await run_prompt_benchmark(
+        samples=[sample],
+        service_factory=lambda current_sample: VerificationApplicationService.build_agent_field_eval(
+            field_workflow_runtime=EmptyTextFieldWorkflowRuntime(current_sample)
+        ),
+        provider_metadata={"model": "gpt-5.6-terra", "baseUrl": "https://example.test/v1"},
+        provider_names_for_sample=lambda _sample: ["jojo-ocr"],
+        concurrency=1,
+    )
+
+    assert summary["failureCategoryCounts"] == {"provider_empty_text": 1}
+    assert summary["providerEmptyTextCount"] == 1
+    assert results[0]["providerDiagnostics"][0]["providerName"] == "jojo-ocr"
+    assert failures[0]["failureType"] == "recognition_mismatch"
+    assert failures[0]["failureCategory"] == "provider_empty_text"
+    assert failures[0]["failedChecks"] == [
+        "recognized_text",
+        "verification_status",
+        "character_diffs",
+        "bounding_box",
+    ]
+    assert failures[0]["providerDiagnostics"][0]["rationale"] == "model_returned_empty_text"
+    assert failures[0]["refereeDiagnostic"]["decisionReason"] == "agent_no_usable_provider_text"

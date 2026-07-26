@@ -107,6 +107,17 @@ export LANGSMITH_PROJECT=backlabel-verify-eval
 
 报告 JSON 含 `summary.totalWallMs`、`aggregateStageMs`、`aggregateTokenUsage`、`tokensByStage`、`tokensPerSampleAvg`、`cacheHitRate`，及每条 `results[]` 的 `stageBreakdownMs` / `tokenUsage`。
 
+质量失败不再只看笼统的 `recognition_mismatch`。报告同时提供：
+
+- `failures[].failureCategory`：区分数据契约错误、Provider 调用错误、结构化输出错误、Provider 空文本、真实识别文本不一致、状态/diff/bbox 不一致
+- `failures[].failedChecks`：列出实际失败的质量检查项
+- `failures[].providerDiagnostics`：按候选框记录 Provider 的原始文本、审计后文本、置信度、理由、错误与并发保护状态
+- `failures[].refereeDiagnostic`：记录最终裁决文本、理由、候选框和 Provider
+- `summary.failureCategoryCounts`：按根因类别聚合
+- `summary.datasetDiagnostics`：标出 golden/expected 契约错误和 bbox 占位警告
+
+其中 `provider_empty_text` 表示模型调用和结构化解析都没有报错，但 Provider 返回的文字为空；`provider_output_invalid` 表示模型响应无法解析为约定结构；`dataset_contract_error` 才表示正确字段准备存在硬错误。`PLACEHOLDER_GOLDEN_BOUNDING_BOX` 仅是定位标注警告，不会被误算成文本识别失败。
+
 像素裁决开启后，报告还会补充：
 
 - `ambiguityTriggerRate`
