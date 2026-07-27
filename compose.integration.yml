@@ -38,3 +38,25 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
+
+  pi-review-runtime:
+    image: node:24.11.0-bookworm-slim
+    working_dir: /workspace/services/pi-review-runtime
+    command: ["sh", "-c", "npm ci && npm run build && npm start"]
+    environment:
+      BACKLABEL_PI_SOCKET_PATH: /var/run/backlabel-pi/agent.sock
+      BACKLABEL_PI_MAX_CONCURRENT_RUNS: ${BACKLABEL_PI_MAX_CONCURRENT_RUNS:-2}
+      BACKLABEL_PI_AGENT_API_KEY: ${BACKLABEL_PI_AGENT_API_KEY:-}
+    volumes:
+      - ./:/workspace
+      - pi_runtime_node_modules:/workspace/services/pi-review-runtime/node_modules
+      - pi_runtime_socket:/var/run/backlabel-pi
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /var/run/backlabel-pi/agent.sock"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  pi_runtime_node_modules:
+  pi_runtime_socket:
