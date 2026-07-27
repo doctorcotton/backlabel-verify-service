@@ -24,11 +24,11 @@ from backlabel_verify_service.data.agent_env_config import (
 from backlabel_verify_service.data.agent_runtime_settings import (
     AgentModelSettings,
 )
-from backlabel_verify_service.data.openai_agent_tools import (
-    _LONG_TEXT_FIELD_KEYS,
-)
 from backlabel_verify_service.data.lossless_region_cropper import (
     resolve_bounding_box_to_pixels,
+)
+from backlabel_verify_service.data.openai_agent_tools import (
+    _LONG_TEXT_FIELD_KEYS,
 )
 from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.observability.langsmith_tracing import (

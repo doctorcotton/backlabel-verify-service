@@ -18,19 +18,19 @@ from backlabel_verify_service.application.models import (
     PreparedFieldCapture,
     RegionCandidate,
 )
+from backlabel_verify_service.data.field_workflow_runtime import (
+    canonicalize_field_ocr_text,
+)
 from backlabel_verify_service.data.glyph_window_localizer import (
     ProjectionGlyphWindowLocalizer,
 )
-from backlabel_verify_service.data.field_workflow_runtime import (
-    canonicalize_field_ocr_text,
+from backlabel_verify_service.data.lossless_region_cropper import (
+    PillowLosslessRegionCropper,
 )
 from backlabel_verify_service.data.openai_agents_runtime import (
     OpenAiAgentsFieldWorkflowRuntime,
     OpenAiDocumentFieldCaptureRuntime,
     _AgentModelConfig,
-)
-from backlabel_verify_service.data.lossless_region_cropper import (
-    PillowLosslessRegionCropper,
 )
 from backlabel_verify_service.domain.models import BoundingBox
 
