@@ -6,10 +6,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from backlabel_verify_service.application.block_evidence_service import (
+    BlockEvidenceService,
+)
 from backlabel_verify_service.application.chunk_decision_service import (
     ChunkDecisionService,
 )
 from backlabel_verify_service.application.models import (
+    AgentRuntimeEngine,
     BlockAgentExecution,
     BlockPlan,
     ChunkOcrMatrix,
@@ -17,7 +21,6 @@ from backlabel_verify_service.application.models import (
     ProviderRegionOcrResult,
     SplitChunkArtifact,
     StageMetricRecord,
-    VisionModelRequest,
 )
 from backlabel_verify_service.application.ports import (
     ArtifactContentStore,
@@ -29,16 +32,12 @@ from backlabel_verify_service.application.ports import (
 from backlabel_verify_service.application.provider_fanout_service import (
     ProviderFanoutService,
 )
-from backlabel_verify_service.application.provider_ocr_policy import (
-    parse_provider_ocr_output,
-)
 from backlabel_verify_service.data.agent_runtime_settings import (
     AgentModelSettings,
     AgentRuntimeSettings,
     load_agent_runtime_settings,
 )
 from backlabel_verify_service.domain.models import BoundingBox
-from backlabel_verify_service.domain.verification import normalize_text
 from backlabel_verify_service.observability.langsmith_tracing import (
     bind_run_metadata,
     traceable_stage,
@@ -239,9 +238,12 @@ class OpenAiAgentsBlockWorkflowRuntime:
         self._prompt_registry = prompt_registry
         self._model_config = model_config
         self._block_split_executor = block_split_executor
-        self._artifact_content_store = artifact_content_store
-        self._providers = list(providers)
-        self._provider_fanout_service = provider_fanout_service
+        self._block_evidence_service = BlockEvidenceService(
+            prompt_registry=prompt_registry,
+            artifact_content_store=artifact_content_store,
+            providers=providers,
+            provider_fanout_service=provider_fanout_service,
+        )
         self._chunk_decision_service = chunk_decision_service
 
     @traceable_stage("block_run", run_type="chain")
@@ -254,9 +256,11 @@ class OpenAiAgentsBlockWorkflowRuntime:
         trace_id: str,
         debug: bool,
         task_log_manager: TaskLogManager | None = None,
+        agent_runtime_engine: AgentRuntimeEngine | None = None,
+        field_keys: list[str] | None = None,
     ) -> BlockAgentExecution:
         bind_run_metadata(trace_id=trace_id, task_id=task_id, image_mime_type=image_mime_type)
-        del debug
+        del debug, agent_runtime_engine, field_keys
         Agent, Runner, ModelSettings, function_tool = self._import_agents()
         plan_holder: dict[str, BlockPlan | None] = {"plan": None}
         split_chunks_by_id: dict[str, SplitChunkArtifact] = {}
@@ -484,126 +488,15 @@ class OpenAiAgentsBlockWorkflowRuntime:
         stage_metrics: list[StageMetricRecord],
         task_log_manager: TaskLogManager | None,
     ) -> ChunkOcrMatrix:
-        if chunk.ignore:
-            if task_log_manager is not None:
-                task_log_manager.record(
-                    stage_name="block_region_ocr",
-                    event_name="chunk_ocr_skipped",
-                    status="skipped",
-                    chunk_id=chunk.chunk_id,
-                    payload={"reason": "ignored_chunk", "chunkType": chunk.chunk_type},
-                )
-            return ChunkOcrMatrix(chunk=chunk, provider_results=[])
-        request = VisionModelRequest(
-            system_prompt=self._prompt_registry.render("block_region_ocr"),
-            user_prompt=(
-                f"块 id：{chunk.chunk_id}\n"
-                f"块类型：{chunk.chunk_type}\n"
-                "请返回该块图里的最终文字。"
-            ),
-            image_bytes=await self._load_chunk_image_bytes(chunk),
-            image_mime_type=chunk.image_mime_type,
-            json_schema_name="block_region_ocr",
-            json_schema={
-                "type": "object",
-                "properties": {
-                    "text": {"type": "string"},
-                    "confidence": {"type": "number"},
-                    "rationale": {"type": "string"},
-                },
-                "required": ["text", "confidence", "rationale"],
-                "additionalProperties": False,
-            },
-        )
-        responses, metrics = await self._provider_fanout_service.execute(
-            providers=self._providers,
-            request=request,
-            stage_name="block_region_ocr",
-            block_id=chunk.chunk_id,
-        )
-        stage_metrics.extend(
-            [
-                StageMetricRecord(
-                    stage_name=metric.stage_name,
-                    provider_name=metric.provider_name,
-                    status=metric.status,
-                    duration_ms=metric.duration_ms,
-                    block_id=metric.block_id,
-                    round_index=metric.round_index,
-                )
-                for metric in metrics
-            ]
-        )
-        provider_results: list[ProviderRegionOcrResult] = []
-        for response in responses:
-            if response.error_message is not None:
-                provider_results.append(
-                    ProviderRegionOcrResult(
-                        provider_name=response.provider_name,
-                        text="",
-                        confidence=0.0,
-                        rationale="provider_failed",
-                        normalized_text="",
-                        error_message=response.error_message,
-                        provider_tier=getattr(response, "provider_tier", "unknown"),
-                        circuit_state=getattr(response, "circuit_state", "unavailable"),
-                        provider_inflight=getattr(response, "inflight", 0),
-                        provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
-                        provider_wait_ms=getattr(response, "wait_ms", 0.0),
-                    )
-                )
-                continue
-            payload = parse_provider_ocr_output(response.output_text or "")
-            provider_results.append(
-                ProviderRegionOcrResult(
-                    provider_name=response.provider_name,
-                    text=payload.text,
-                    confidence=payload.confidence,
-                    rationale=payload.rationale,
-                    normalized_text=normalize_text(payload.text),
-                    provider_tier=getattr(response, "provider_tier", "unknown"),
-                    circuit_state=getattr(response, "circuit_state", "unavailable"),
-                    provider_inflight=getattr(response, "inflight", 0),
-                    provider_wait_timeout_count=getattr(response, "wait_timeout_count", 0),
-                    provider_wait_ms=getattr(response, "wait_ms", 0.0),
-                )
+        matrix, metrics, _request_ids, _token_usage = (
+            await self._block_evidence_service.recognize(
+                chunk=chunk,
+                strategy="cascade",
+                task_log_manager=task_log_manager,
             )
-        if task_log_manager is not None:
-            task_log_manager.record(
-                stage_name="block_region_ocr",
-                event_name="chunk_ocr_finished",
-                status="succeeded",
-                chunk_id=chunk.chunk_id,
-                payload={
-                    "chunkType": chunk.chunk_type,
-                    "providerCount": len(provider_results),
-                    "providers": [
-                        {
-                            "providerName": result.provider_name,
-                            "confidence": result.confidence,
-                            "textLength": len(result.text),
-                            "errorMessage": result.error_message,
-                            "tier": result.provider_tier,
-                            "circuitState": result.circuit_state,
-                            "inflight": result.provider_inflight,
-                            "waitTimeoutCount": result.provider_wait_timeout_count,
-                            "waitMs": result.provider_wait_ms,
-                        }
-                        for result in provider_results
-                    ],
-                },
-            )
-        return ChunkOcrMatrix(chunk=chunk, provider_results=provider_results)
-
-    async def _load_chunk_image_bytes(self, chunk: SplitChunkArtifact) -> bytes:
-        if chunk.image_bytes is not None:
-            return chunk.image_bytes
-        if chunk.storage_pointer is None:
-            raise RuntimeError(f"chunk image missing for {chunk.chunk_id}")
-        content = await self._artifact_content_store.get_bytes(chunk.storage_pointer.storage_key)
-        if content is None:
-            raise RuntimeError(f"chunk artifact content missing for {chunk.chunk_id}")
-        return content
+        )
+        stage_metrics.extend(metrics)
+        return matrix
 
     def _build_model(self) -> Any:
         return _build_agents_model(self._model_config)

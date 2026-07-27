@@ -1,4 +1,5 @@
 from backlabel_verify_service.application.models import (
+    AgentRuntimeEngine,
     BlockAgentExecution,
     BlockPlan,
     ChunkDecisionOutcome,
@@ -43,7 +44,10 @@ class StubBlockWorkflowRuntime:
         trace_id: str,
         debug: bool,
         task_log_manager=None,
+        agent_runtime_engine=None,
+        field_keys=None,
     ) -> BlockAgentExecution:
+        del agent_runtime_engine, field_keys
         self.calls.append(
             {
                 "image_bytes": image_bytes,
@@ -165,6 +169,27 @@ async def test_agent_block_verification_task_uses_block_workflow_runtime_and_nev
     assert finished_task.verification.items[0].decision_reason == "layout_evidence_missing"
     assert finished_task.verification.items[0].actual_text == "饮用水，白砂糖"
     assert finished_task.verification.items[0].recognized_text == "饮用水，白砂糖"
+
+
+async def test_agent_block_task_persists_selected_runtime_engine(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("BACKLABEL_AGENT_RUNTIME_ENGINE", "pi_agent")
+    runtime = StubBlockWorkflowRuntime()
+    service = VerificationApplicationService.build_default(
+        block_workflow_runtime=runtime
+    )
+
+    task = await service.submit_agent_block_verification_task(
+        filename="agent-label.png",
+        file_bytes=b"agent-image",
+        content_type="image/png",
+        expected_fields=[],
+        document_id="agent-doc-runtime",
+        debug=False,
+    )
+
+    assert task.agent_runtime_engine is AgentRuntimeEngine.PI_AGENT
 
 
 async def test_agent_block_verification_task_marks_review_when_runtime_returns_review() -> None:

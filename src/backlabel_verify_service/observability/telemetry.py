@@ -113,6 +113,56 @@ class InMemoryTelemetryRecorder:
     def record_event(self, name: str, **payload: object) -> None:
         self.events.append({"name": name, **payload})
 
+    def record_pi_runtime_event(
+        self,
+        *,
+        event_name: str,
+        status: str,
+        capability: str = "",
+        implementation_id: str = "",
+        duration_ms: float | None = None,
+        cache_hit: bool | None = None,
+        value: float | None = None,
+    ) -> None:
+        labels = {
+            "event": event_name,
+            "status": status,
+        }
+        self._registry.inc_counter("backlabel_pi_runtime_events_total", labels)
+        if capability:
+            tool_labels = {
+                "capability": capability,
+                "implementation_id": implementation_id,
+                "status": status,
+                "cache_hit": str(bool(cache_hit)).lower(),
+            }
+            self._registry.inc_counter(
+                "backlabel_pi_tool_calls_total",
+                tool_labels,
+            )
+            if duration_ms is not None:
+                self._registry.observe_histogram(
+                    "backlabel_pi_tool_duration_ms",
+                    tool_labels,
+                    duration_ms,
+                    buckets=self._duration_buckets,
+                    help_text="Pi tool duration in milliseconds.",
+                )
+        if event_name == "model_turn_lease_wait" and value is not None:
+            self._registry.observe_histogram(
+                "backlabel_pi_provider_lease_wait_ms",
+                {"status": status},
+                value,
+                buckets=self._duration_buckets,
+                help_text="Pi model turn provider lease wait in milliseconds.",
+            )
+        if event_name == "model_tokens" and value is not None:
+            self._registry.inc_counter(
+                "backlabel_pi_model_tokens_total",
+                {"status": status},
+                value,
+            )
+
     def record_task_queued(self, *, pipeline_profile: str, status: str) -> None:
         self._registry.inc_counter(
             "backlabel_verify_task_queue_total",

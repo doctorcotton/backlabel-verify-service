@@ -9,6 +9,7 @@ from backlabel_verify_service.application.block_verification_input_assembler imp
     BlockVerificationInputAssembler,
 )
 from backlabel_verify_service.application.models import (
+    AgentRuntimeEngine,
     BlockAgentExecution,
     build_prompt_manifest_digest,
 )
@@ -103,6 +104,7 @@ class AgentBlockOrchestratorUseCase:
         document_id: str | None,
         debug: bool,
         trace_id: str = "agent-block-trace",
+        agent_runtime_engine: AgentRuntimeEngine | None = None,
     ) -> AgentBlockVerificationExecutionResult:
         bind_run_metadata(
             trace_id=trace_id,
@@ -226,6 +228,12 @@ class AgentBlockOrchestratorUseCase:
             trace_id=trace_id,
             debug=debug,
             task_log_manager=task_log_manager,
+            agent_runtime_engine=agent_runtime_engine,
+            field_keys=[
+                item.field_key
+                for item in expected_fields
+                if item.required
+            ],
         )
         stage_artifacts.extend(self._build_block_stage_artifacts(execution=block_execution, debug=debug))
         stage_metrics.extend(block_execution.stage_metrics)
@@ -503,6 +511,19 @@ class AgentBlockOrchestratorUseCase:
                 summary={"chunkCount": len(execution.block_plan.chunks)},
             )
         ]
+        artifacts.extend(
+            StageArtifact(
+                stage_name=item.name,
+                provider_name="pi-review-runtime",
+                content_type="application/jsonl"
+                if item.name == "pi_agent_events"
+                else "application/json",
+                content=item.content,
+                always_include=True,
+                summary=item.summary,
+            )
+            for item in execution.runtime_artifacts
+        )
         for chunk in execution.split_chunks:
             artifacts.append(
                 StageArtifact(
@@ -661,7 +682,7 @@ class AgentBlockOrchestratorUseCase:
             execution=execution,
             expected_full_text=expected_full_text,
         )
-        return VerificationResult(
+        result = VerificationResult(
             status=report.status,
             summary=VerificationSummary(
                 checked_field_count=report.summary.checked_field_count,
@@ -696,6 +717,17 @@ class AgentBlockOrchestratorUseCase:
             ],
             full_document=full_document,
         )
+        if execution.force_review_reason:
+            result.status = VerificationStatus.REVIEW
+            converted_count = 0
+            for item in result.items:
+                if item.status == VerificationStatus.PASS:
+                    item.status = VerificationStatus.REVIEW
+                    item.decision_reason = execution.force_review_reason
+                    converted_count += 1
+            result.summary.pass_count -= converted_count
+            result.summary.review_count += converted_count
+        return result
 
     def _build_full_document_verification(
         self,

@@ -5,6 +5,7 @@ from typing import Protocol
 
 from backlabel_verify_service.application.models import (
     AgentFieldPlan,
+    AgentRuntimeEngine,
     BlockAgentExecution,
     BlockImageRef,
     BlockPlan,
@@ -340,7 +341,19 @@ class BlockWorkflowRuntime(Protocol):
         trace_id: str,
         debug: bool,
         task_log_manager: TaskLogManager,
+        agent_runtime_engine: AgentRuntimeEngine | None = None,
+        field_keys: list[str] | None = None,
     ) -> BlockAgentExecution: ...
+
+
+class AgentRuntimeSelector(Protocol):
+    def select(self, task_id: str) -> AgentRuntimeEngine: ...
+
+
+class PiModelTurnLease(Protocol):
+    async def acquire(self, run_id: str, turn_id: str) -> float: ...
+    async def release(self, run_id: str, turn_id: str) -> None: ...
+    async def release_run(self, run_id: str) -> None: ...
 
 
 class RefereeAgentGateway(Protocol):
@@ -378,6 +391,17 @@ class PipelineRunner(Protocol):
 
 class TelemetryRecorder(Protocol):
     def record_event(self, name: str, **payload: object) -> None: ...
+    def record_pi_runtime_event(
+        self,
+        *,
+        event_name: str,
+        status: str,
+        capability: str = "",
+        implementation_id: str = "",
+        duration_ms: float | None = None,
+        cache_hit: bool | None = None,
+        value: float | None = None,
+    ) -> None: ...
     def record_task_queued(self, *, pipeline_profile: str, status: str) -> None: ...
     def record_task_queue_state(
         self,

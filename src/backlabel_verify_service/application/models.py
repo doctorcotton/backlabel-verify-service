@@ -541,6 +541,7 @@ class BlockAgentExecution:
     manager_notes: str | None = None
     stage_metrics: list[StageMetricRecord] = field(default_factory=list)
     runtime_artifacts: list["AgentRuntimeArtifact"] = field(default_factory=list)
+    force_review_reason: str | None = None
 
 
 @dataclass(slots=True, frozen=True)

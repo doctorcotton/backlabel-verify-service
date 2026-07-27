@@ -113,8 +113,18 @@ class StubBlockWorkflowRuntime:
         trace_id: str,
         debug: bool,
         task_log_manager=None,
+        agent_runtime_engine=None,
+        field_keys=None,
     ) -> BlockAgentExecution:
-        del image_bytes, image_mime_type, task_id, trace_id, debug
+        del (
+            image_bytes,
+            image_mime_type,
+            task_id,
+            trace_id,
+            debug,
+            agent_runtime_engine,
+            field_keys,
+        )
         if task_log_manager is not None:
             task_log_manager.record(
                 stage_name="page_layout_plan",

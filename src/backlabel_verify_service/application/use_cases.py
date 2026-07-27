@@ -28,6 +28,7 @@ from backlabel_verify_service.application.pipeline_registry import (
     PipelineRegistry,
 )
 from backlabel_verify_service.application.ports import (
+    AgentRuntimeSelector,
     ArtifactContentStore,
     ArtifactIndexRepository,
     ExpectedFieldProvider,
@@ -86,6 +87,7 @@ class VerifyDocumentUseCase:
         agent_verify_document_use_case: AgentVerifyDocumentUseCase | None = None,
         agent_block_verify_document_use_case: AgentBlockVerifyDocumentUseCase | None = None,
         extra_pipeline_capabilities: list[dict[str, object]] | None = None,
+        agent_runtime_selector: AgentRuntimeSelector | None = None,
     ) -> None:
         self._task_repository = task_repository
         self._expected_field_provider = expected_field_provider
@@ -102,6 +104,7 @@ class VerifyDocumentUseCase:
         self._agent_verify_document_use_case = agent_verify_document_use_case
         self._agent_block_verify_document_use_case = agent_block_verify_document_use_case
         self._extra_pipeline_capabilities = list(extra_pipeline_capabilities or [])
+        self._agent_runtime_selector = agent_runtime_selector
         self._expected_field_resolver = ExpectedFieldResolver(expected_field_provider)
         self._artifact_persistence = TaskArtifactPersistence(
             artifact_index_repository=artifact_index_repository,
@@ -131,6 +134,7 @@ class VerifyDocumentUseCase:
             debug=debug,
             status=TaskStatus.PENDING,
         )
+        self._assign_agent_runtime(task)
         await self._task_repository.save_task(task)
         task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
         task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
@@ -207,6 +211,7 @@ class VerifyDocumentUseCase:
             expected_fields_input=list(expected_fields),
             expected_full_text=expected_full_text,
         )
+        self._assign_agent_runtime(task)
         await self._task_repository.save_task(task)
         task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
         if layout_evidence_bytes is not None:
@@ -285,6 +290,7 @@ class VerifyDocumentUseCase:
             task_kind=TaskKind.AGENT_VERIFICATION,
             expected_fields_input=list(expected_fields),
         )
+        self._assign_agent_runtime(task)
         await self._task_repository.save_task(task)
         task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
         task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
@@ -322,6 +328,7 @@ class VerifyDocumentUseCase:
             task_kind=TaskKind.AGENT_BLOCK_VERIFICATION,
             expected_fields_input=list(expected_fields),
         )
+        self._assign_agent_runtime(task)
         await self._task_repository.save_task(task)
         task.source_file_ref = await self._save_source_file(task=task, file_bytes=file_bytes)
         task.artifacts = await self._artifact_index_repository.list_by_task(task.task_id)
@@ -568,6 +575,7 @@ class VerifyDocumentUseCase:
                 document_id=task.document_id,
                 debug=task.debug,
                 trace_id=task.trace_id,
+                agent_runtime_engine=task.agent_runtime_engine,
             )
             await self._persist_agent_block_verification_result(task, block_execution)
             return
@@ -876,6 +884,15 @@ class VerifyDocumentUseCase:
     def _validate_pipeline_result(self, extraction_items: list[object]) -> None:
         if extraction_items is None:
             raise PipelineResultInvalidError("pipeline returned no extraction items")
+
+    def _assign_agent_runtime(self, task: VerificationTask) -> None:
+        if (
+            task.pipeline_profile == PipelineProfile.AGENT_BLOCK_VLM
+            and self._agent_runtime_selector is not None
+        ):
+            task.agent_runtime_engine = self._agent_runtime_selector.select(
+                task.task_id
+            )
 
     async def _persist_pipeline_result(
         self,

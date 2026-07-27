@@ -81,8 +81,9 @@ class StubProviderFanoutService:
         request,
         stage_name: str,
         block_id: str,
+        execution_mode: str = "cascade",
     ):
-        del providers
+        del providers, execution_mode
         assert request.user_prompt.startswith("块 id：ingredients")
         return (
             [

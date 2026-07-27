@@ -34,6 +34,7 @@ from backlabel_verify_service.application.ports import (
     JobDispatcher,
     LosslessRegionCropper,
     OcrProvider,
+    PiModelTurnLease,
     SourceDocumentPreprocessor,
     StructuredDocumentParser,
     TaskRepository,
@@ -48,6 +49,9 @@ from backlabel_verify_service.application.task_log_manager import (
     JsonlTaskLogManagerFactory,
 )
 from backlabel_verify_service.application.use_cases import VerifyDocumentUseCase
+from backlabel_verify_service.data.agent_block_runtime_router import (
+    AgentBlockRuntimeRouter,
+)
 from backlabel_verify_service.data.agent_env_config import (
     backlabel_max_concurrent_tasks,
     backlabel_max_pending_tasks,
@@ -95,6 +99,13 @@ from backlabel_verify_service.data.lossless_region_cropper import (
 from backlabel_verify_service.data.openai_block_agents_runtime import (
     BlockAgentRuntimeFactory,
 )
+from backlabel_verify_service.data.pi_agent_block_runtime import (
+    PiAgentBlockWorkflowRuntime,
+)
+from backlabel_verify_service.data.pi_runtime_settings import (
+    StableAgentRuntimeSelector,
+    load_pi_runtime_settings,
+)
 from backlabel_verify_service.data.prompt_registry import FilePromptRegistry
 from backlabel_verify_service.data.source_document_preprocessor import (
     ResvgSourceDocumentPreprocessor,
@@ -132,10 +143,13 @@ def build_default_verify_use_case(
     telemetry_recorder: TelemetryRecorder | None = None,
     enable_agent_field_runtime: bool = False,
     load_repo_agent_env: bool = True,
+    pi_model_turn_lease: PiModelTurnLease | None = None,
 ) -> VerifyDocumentUseCase:
     if load_repo_agent_env:
         AgentEnvLoader(repo_root=Path.cwd()).load()
     resolved_agent_runtime_settings = agent_runtime_settings or load_agent_runtime_settings()
+    pi_runtime_settings = load_pi_runtime_settings()
+    agent_runtime_selector = StableAgentRuntimeSelector(pi_runtime_settings)
     resolved_repository = task_repository or InMemoryTaskRepository()
     resolved_artifact_index_repository = (
         artifact_index_repository or InMemoryArtifactIndexRepository()
@@ -191,15 +205,37 @@ def build_default_verify_use_case(
             document_field_capture_runtime=resolved_document_field_capture_runtime,
             field_workflow_runtime=resolved_field_workflow_runtime,
         )
-    resolved_block_workflow_runtime = block_workflow_runtime or block_agent_runtime_factory.build_block_workflow_runtime(
-        block_split_executor=PillowBlockSplitExecutor(
-            artifact_content_store=resolved_artifact_content_store
-        ),
-        artifact_content_store=resolved_artifact_content_store,
-        providers=resolved_agent_ocr_clients,
-        provider_fanout_service=provider_fanout_service,
-        chunk_decision_service=chunk_decision_service,
+    block_split_executor = PillowBlockSplitExecutor(
+        artifact_content_store=resolved_artifact_content_store
     )
+    if block_workflow_runtime is not None:
+        resolved_block_workflow_runtime = block_workflow_runtime
+    else:
+        openai_block_runtime = (
+            block_agent_runtime_factory.build_block_workflow_runtime(
+                block_split_executor=block_split_executor,
+                artifact_content_store=resolved_artifact_content_store,
+                providers=resolved_agent_ocr_clients,
+                provider_fanout_service=provider_fanout_service,
+                chunk_decision_service=chunk_decision_service,
+            )
+        )
+        pi_block_runtime = PiAgentBlockWorkflowRuntime(
+            settings=pi_runtime_settings,
+            manager_model=resolved_agent_runtime_settings.manager,
+            prompt_registry=prompt_registry,
+            block_split_executor=block_split_executor,
+            artifact_content_store=resolved_artifact_content_store,
+            providers=resolved_agent_ocr_clients,
+            provider_fanout_service=provider_fanout_service,
+            chunk_decision_service=chunk_decision_service,
+            model_turn_lease=pi_model_turn_lease,
+            telemetry_recorder=resolved_telemetry_recorder,
+        )
+        resolved_block_workflow_runtime = AgentBlockRuntimeRouter(
+            openai_runtime=openai_block_runtime,
+            pi_runtime=pi_block_runtime,
+        )
     resolved_consensus_seed_provider = ocr_provider or FullImageBlockSeedProvider()
     consensus_transcribe_document_use_case = ConsensusTranscribeDocumentUseCase(
         source_document_preprocessor=resolved_source_document_preprocessor,
@@ -251,6 +287,7 @@ def build_default_verify_use_case(
                 ],
             }
         ],
+        agent_runtime_selector=agent_runtime_selector,
     )
     resolved_job_dispatcher.bind_handler(use_case.run)
     return use_case

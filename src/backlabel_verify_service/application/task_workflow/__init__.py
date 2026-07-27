@@ -2,6 +2,7 @@ from backlabel_verify_service.application.task_workflow.benchmark import (
     BenchmarkWorkflow,
 )
 from backlabel_verify_service.application.task_workflow.errors import (
+    AgentRuntimeInfrastructureError,
     ExpectedFieldsNotFoundError,
     PipelineResultInvalidError,
     ProviderInvocationError,
@@ -21,6 +22,7 @@ from backlabel_verify_service.application.task_workflow.serialization import (
 )
 
 __all__ = [
+    "AgentRuntimeInfrastructureError",
     "BenchmarkWorkflow",
     "ExpectedFieldResolver",
     "ExpectedFieldsNotFoundError",
