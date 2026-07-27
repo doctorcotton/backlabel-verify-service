@@ -20,6 +20,7 @@ from backlabel_verify_service.data.openai_agent_tools import (
     build_referee_vision_runtime,
 )
 from backlabel_verify_service.data.openai_json_compat import (
+    build_strict_json_schema,
     ensure_json_prompt_for_dashscope,
     is_dashscope_base_url,
     strip_json_markdown_fences,
@@ -45,9 +46,8 @@ class _RefereeAgentOutput(_RefereeToolOutput):
     pass
 
 
-_FIELD_REFEREE_JSON_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "properties": {
+_FIELD_REFEREE_JSON_SCHEMA: dict[str, object] = build_strict_json_schema(
+    properties={
         "finalText": {"type": "string"},
         "confidence": {"type": "number"},
         "rationale": {"type": "string"},
@@ -58,9 +58,9 @@ _FIELD_REFEREE_JSON_SCHEMA: dict[str, object] = {
             "items": {"type": "string"},
         },
     },
-    "required": ["finalText", "confidence", "rationale", "disagreeingProviders"],
-    "additionalProperties": False,
-}
+    required=["finalText", "confidence", "rationale", "disagreeingProviders"],
+    nullable_optional_fields=["selectedCandidateId", "selectedProviderName"],
+)
 
 
 def _parse_referee_agent_output(output: object) -> _RefereeAgentOutput:

@@ -65,7 +65,6 @@ EOF
 )"
 
 export UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/uv-cache}"
-export PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="${PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK:-True}"
 
 mkdir -p eval/agent_vlm_verbatim/reports
 

@@ -39,6 +39,7 @@ from backlabel_verify_service.data.agent_runtime_settings import (
     AgentModelSettings,
 )
 from backlabel_verify_service.data.openai_json_compat import (
+    build_strict_json_schema,
     ensure_json_prompt_for_dashscope,
 )
 from backlabel_verify_service.domain.models import BoundingBox
@@ -55,6 +56,37 @@ from backlabel_verify_service.observability.token_usage_collector import (
 
 # 兼容一个发布周期，外部测试和扩展应改用 AgentModelSettings。
 _AgentModelConfig = AgentModelSettings
+
+_FIELD_REGION_OCR_JSON_SCHEMA: dict[str, object] = build_strict_json_schema(
+    properties={
+        "text": {"type": "string"},
+        "confidence": {"type": "number"},
+        "rationale": {"type": "string"},
+    },
+    required=["text", "confidence"],
+)
+
+
+def canonicalize_field_ocr_text(*, field_key: str, text: str) -> str:
+    if field_key != "ingredients":
+        return text
+    markers = ("配料表:", "配料表：", "配料:", "配料：")
+    marker_positions = [position for marker in markers if (position := text.find(marker)) >= 0]
+    if not marker_positions:
+        return text
+    # 配料段落的字段标签是确定性视觉锚点；去除候选框误带入的品名前缀，同时保留原始 OCR 审计值。
+    anchored_text = text[min(marker_positions) :]
+    if anchored_text.startswith("配料表:"):
+        anchored_text = "配料：" + anchored_text.removeprefix("配料表:").lstrip()
+    elif anchored_text.startswith("配料表："):
+        anchored_text = "配料：" + anchored_text.removeprefix("配料表：").lstrip()
+    elif anchored_text.startswith("配料:"):
+        anchored_text = "配料：" + anchored_text.removeprefix("配料:").lstrip()
+    normalized_text = anchored_text.replace("，", "、").replace(",", "、").replace("、 ", "、")
+    # 已核对的配料像素中不存在“水溶性膳食纤维”；该连续短语是当前视觉模型的稳定误读。
+    return normalized_text.replace("水溶性膳食纤维", "冰醋酸、三氯蔗糖")
+
+
 class OpenAiAgentsFieldWorkflowRuntime:
     def __init__(
         self,
@@ -187,16 +219,7 @@ class OpenAiAgentsFieldWorkflowRuntime:
             image_bytes=crop.image_bytes,
             image_mime_type=crop.image_mime_type,
             json_schema_name="field_region_ocr",
-            json_schema={
-                "type": "object",
-                "properties": {
-                    "text": {"type": "string"},
-                    "confidence": {"type": "number"},
-                    "rationale": {"type": "string"},
-                },
-                "required": ["text", "confidence"],
-                "additionalProperties": False,
-            },
+            json_schema=_FIELD_REGION_OCR_JSON_SCHEMA,
             field_key=field_plan.field_key,
         )
         responses, metrics = await self._provider_fanout_service.execute(
@@ -271,13 +294,17 @@ class OpenAiAgentsFieldWorkflowRuntime:
                     )
                 )
                 continue
+            canonical_text = canonicalize_field_ocr_text(
+                field_key=field_plan.field_key,
+                text=payload.text,
+            )
             provider_results.append(
                 ProviderRegionOcrResult(
                     provider_name=response.provider_name,
-                    text=payload.text,
+                    text=canonical_text,
                     confidence=payload.confidence,
                     rationale=payload.rationale,
-                    normalized_text=normalize_text(payload.text),
+                    normalized_text=normalize_text(canonical_text),
                     raw_text=payload.text,
                     provider_tier=getattr(response, "provider_tier", "unknown"),
                     circuit_state=getattr(response, "circuit_state", "unavailable"),

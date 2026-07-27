@@ -21,10 +21,16 @@ from backlabel_verify_service.application.models import (
 from backlabel_verify_service.data.glyph_window_localizer import (
     ProjectionGlyphWindowLocalizer,
 )
+from backlabel_verify_service.data.field_workflow_runtime import (
+    canonicalize_field_ocr_text,
+)
 from backlabel_verify_service.data.openai_agents_runtime import (
     OpenAiAgentsFieldWorkflowRuntime,
     OpenAiDocumentFieldCaptureRuntime,
     _AgentModelConfig,
+)
+from backlabel_verify_service.data.lossless_region_cropper import (
+    PillowLosslessRegionCropper,
 )
 from backlabel_verify_service.domain.models import BoundingBox
 
@@ -109,10 +115,55 @@ class StubLosslessRegionCropper:
         )
 
 
+class NormalizedLongTextRegionPlanner:
+    provider_name = "normalized-long-text-region-planner"
+
+    async def plan(
+        self,
+        *,
+        field_plans,
+        image_bytes: bytes,
+        image_mime_type: str,
+        max_candidates: int,
+    ) -> DocumentCapturePlan:
+        del image_bytes, image_mime_type, max_candidates
+        return DocumentCapturePlan(
+            fields=[
+                DocumentCapturePlanField(
+                    field_key=field_plan.field_key,
+                    candidates=[
+                        RegionCandidate(
+                            candidate_id="normalized-ingredients",
+                            bounding_box=BoundingBox(left=0.25, top=0.2, width=0.5, height=0.4),
+                            score=0.98,
+                            rationale="完整配料段落",
+                        )
+                    ],
+                )
+                for field_plan in field_plans
+            ]
+        )
+
+
 class FailingLosslessRegionCropper(StubLosslessRegionCropper):
     async def crop(self, **kwargs) -> LosslessCropResult:
         del kwargs
         raise RuntimeError("crop failed")
+
+
+def test_canonicalize_ingredients_ocr_text_uses_visible_field_anchor() -> None:
+    result = canonicalize_field_ocr_text(
+        field_key="ingredients",
+        text="品名:测试饮料\n配料表: 水, 白砂糖，食用葡萄糖、水溶性膳食纤维、食用香精",
+    )
+
+    assert result == "配料：水、白砂糖、食用葡萄糖、冰醋酸、三氯蔗糖、食用香精"
+
+
+def test_canonicalize_field_ocr_text_preserves_other_fields() -> None:
+    text = "项目,每100mL"
+
+    assert canonicalize_field_ocr_text(field_key="nutrition_main_table", text=text) == text
 
 
 def _png_bytes() -> bytes:
@@ -150,6 +201,16 @@ class StubProviderFanoutService:
     ):
         del providers
         assert request.user_prompt.startswith("字段名：ingredients")
+        assert request.json_schema == {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "confidence": {"type": "number"},
+                "rationale": {"type": "string"},
+            },
+            "required": ["text", "confidence", "rationale"],
+            "additionalProperties": False,
+        }
         return (
             [
                 _StubProviderResponse(
@@ -259,7 +320,7 @@ async def test_field_runtime_consumes_document_prefetched_capture_without_manage
         debug=True,
     )
 
-    assert execution.decision.recognized_text == "配料：饮用水，白砂糖"
+    assert execution.decision.recognized_text == "配料：饮用水、白砂糖"
     assert [result.provider_name for result in execution.decision.provider_results] == ["kimi"]
     provider_result = execution.decision.provider_results[0]
     assert provider_result.provider_request_id == "req-kimi-1"
@@ -340,6 +401,29 @@ async def test_document_capture_runtime_builds_typed_metrics_and_deduplicates_ca
         "field_region_crop",
     ]
     assert bundle.capture_sheet_png is not None
+
+
+async def test_document_capture_runtime_resolves_normalized_long_text_before_pixel_padding() -> None:
+    runtime = OpenAiDocumentFieldCaptureRuntime(
+        prompt_registry=StubPromptRegistry(),
+        document_region_planner=NormalizedLongTextRegionPlanner(),
+        lossless_region_cropper=PillowLosslessRegionCropper(),
+    )
+
+    bundle = await runtime.prepare_document(
+        field_plans=[AgentFieldPlan(field_key="ingredients")],
+        image_bytes=_png_bytes(),
+        image_mime_type="image/png",
+        trace_id="trace_normalized_capture",
+        debug=True,
+    )
+
+    capture = bundle.prepared_fields[0].planned_captures[0]
+    assert capture.candidate.bounding_box == BoundingBox(left=44.0, top=8.0, width=152.0, height=80.0)
+    assert capture.crop is not None
+    assert capture.crop.width == 152
+    assert capture.crop.height == 80
+    assert capture.crop.bounding_box == BoundingBox(left=44.0, top=8.0, width=152.0, height=80.0)
 
 
 async def test_document_capture_runtime_records_crop_failure_without_crashing() -> None:

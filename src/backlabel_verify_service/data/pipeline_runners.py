@@ -53,7 +53,7 @@ def _provider_name(provider: object, default: str) -> str:
     return getattr(provider, "provider_name", default)
 
 
-class PaddleOcrOnlyRunner:
+class OcrOnlyRunner:
     profile = PipelineProfile.OCR_ONLY
 
     def __init__(
@@ -143,7 +143,7 @@ class MockVlmOnlyRunner:
         )
 
 
-class PaddleOcrThenLlmRunner:
+class OcrThenLlmRunner:
     profile = PipelineProfile.OCR_THEN_LLM
 
     def __init__(

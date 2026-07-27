@@ -76,6 +76,9 @@ from backlabel_verify_service.data.document_region_planner_factory import (
 from backlabel_verify_service.data.expected_field_provider import (
     MockExpectedFieldProvider,
 )
+from backlabel_verify_service.data.full_image_block_seed_provider import (
+    FullImageBlockSeedProvider,
+)
 from backlabel_verify_service.data.full_image_document_capture_runtime import (
     FullImageDocumentCaptureRuntime,
 )
@@ -92,7 +95,6 @@ from backlabel_verify_service.data.lossless_region_cropper import (
 from backlabel_verify_service.data.openai_block_agents_runtime import (
     BlockAgentRuntimeFactory,
 )
-from backlabel_verify_service.data.paddle_ocr_provider import PaddleOcrProvider
 from backlabel_verify_service.data.prompt_registry import FilePromptRegistry
 from backlabel_verify_service.data.source_document_preprocessor import (
     ResvgSourceDocumentPreprocessor,
@@ -198,10 +200,10 @@ def build_default_verify_use_case(
         provider_fanout_service=provider_fanout_service,
         chunk_decision_service=chunk_decision_service,
     )
-    resolved_consensus_seed_ocr_provider = ocr_provider or PaddleOcrProvider()
+    resolved_consensus_seed_provider = ocr_provider or FullImageBlockSeedProvider()
     consensus_transcribe_document_use_case = ConsensusTranscribeDocumentUseCase(
         source_document_preprocessor=resolved_source_document_preprocessor,
-        ocr_provider=resolved_consensus_seed_ocr_provider,
+        ocr_provider=resolved_consensus_seed_provider,
         block_segmenter=consensus_block_segmenter or HeuristicLabelBlockSegmenter(),
         vision_clients=(consensus_vision_clients or ConsensusVisionProviderRegistry().list_clients()),
         consensus_judge=consensus_judge or ConsensusJudge(),

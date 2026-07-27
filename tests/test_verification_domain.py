@@ -297,14 +297,14 @@ def test_project_text_lines_selects_best_match_and_preserves_bbox() -> None:
         recognized_text_line_cls(
             text="净含量 500ml",
             confidence=0.97,
-            provider_name="paddleocr-ppocrv5-server",
+            provider_name="stub-ocr",
             bounding_box=BoundingBox(left=4, top=6, width=40, height=10),
             polygon=((4, 6), (44, 6), (44, 16), (4, 16)),
         ),
         recognized_text_line_cls(
             text="饮用水，白砂唐",
             confidence=0.91,
-            provider_name="paddleocr-ppocrv5-server",
+            provider_name="stub-ocr",
             bounding_box=BoundingBox(left=12, top=30, width=88, height=18),
             polygon=((12, 30), (100, 30), (100, 48), (12, 48)),
         ),
@@ -321,7 +321,7 @@ def test_project_text_lines_selects_best_match_and_preserves_bbox() -> None:
     assert items[0].field_key == "ingredients"
     assert items[0].text == "饮用水，白砂唐"
     assert items[0].ocr_raw_text == "饮用水，白砂唐"
-    assert items[0].provider_name == "paddleocr-ppocrv5-server"
+    assert items[0].provider_name == "stub-ocr"
     assert items[0].confidence == 0.91
     assert items[0].evidence_bbox == BoundingBox(left=12, top=30, width=88, height=18)
 
@@ -345,14 +345,14 @@ def test_project_text_lines_can_merge_consecutive_lines_for_long_field() -> None
         recognized_text_line_cls(
             text="配料：饮用水",
             confidence=0.96,
-            provider_name="paddleocr-ppocrv5-server",
+            provider_name="stub-ocr",
             bounding_box=BoundingBox(left=10, top=20, width=60, height=12),
             polygon=((10, 20), (70, 20), (70, 32), (10, 32)),
         ),
         recognized_text_line_cls(
             text="白砂糖",
             confidence=0.97,
-            provider_name="paddleocr-ppocrv5-server",
+            provider_name="stub-ocr",
             bounding_box=BoundingBox(left=10, top=35, width=36, height=12),
             polygon=((10, 35), (46, 35), (46, 47), (10, 47)),
         ),
@@ -389,7 +389,7 @@ def test_project_text_lines_does_not_match_barcode_field_to_non_digit_text() -> 
         recognized_text_line_cls(
             text="饮用水，白砂唐",
             confidence=0.93,
-            provider_name="paddleocr-ppocrv5-server",
+            provider_name="stub-ocr",
             bounding_box=BoundingBox(left=12, top=30, width=88, height=18),
             polygon=((12, 30), (100, 30), (100, 48), (12, 48)),
         ),

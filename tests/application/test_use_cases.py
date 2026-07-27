@@ -15,7 +15,7 @@ from backlabel_verify_service.application.pipeline_registry import (
 )
 from backlabel_verify_service.application.ports import SourceDocumentPreprocessError
 from backlabel_verify_service.application.use_cases import VerifyDocumentUseCase
-from backlabel_verify_service.data.pipeline_runners import PaddleOcrOnlyRunner
+from backlabel_verify_service.data.pipeline_runners import OcrOnlyRunner
 from backlabel_verify_service.domain.models import (
     ArtifactReference,
     ArtifactStoragePointer,
@@ -219,7 +219,7 @@ class StubCropper:
 
 
 class StubFallbackOcrProvider:
-    provider_name = "stub-paddleocr"
+    provider_name = "stub-ocr"
     model_profile = "ppocrv5-server"
 
     async def recognize(self, context: PipelineContext) -> OcrProviderResult:
@@ -522,7 +522,7 @@ async def test_pdf_submit_and_run_persists_document_parse_and_block_artifacts() 
         structured_document_parser=structured_parser,
         pipeline_registry=PipelineRegistry(
             runners=[
-                PaddleOcrOnlyRunner(
+                OcrOnlyRunner(
                     ocr_provider=StubFallbackOcrProvider(),
                     block_cropper=StubCropper(),
                 )

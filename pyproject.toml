@@ -37,10 +37,6 @@ dev = [
   "pytest>=8.4.0,<9.0.0",
   "pytest-asyncio>=1.0.0,<2.0.0",
 ]
-paddle = [
-  "paddlepaddle==3.3.0",
-  "paddleocr",
-]
 observability = [
   "langsmith>=0.3.0,<1.0.0",
 ]
@@ -77,8 +73,6 @@ omit = [
   "src/backlabel_verify_service/eval/svg_eval_ingest.py",
   # 下列模块不属于当前 PNG + block-vlm 正式能力面，保留到兼容清理完成。
   "src/backlabel_verify_service/application/transcription_use_cases.py",
-  "src/backlabel_verify_service/data/adaptive_block_ocr_provider.py",
-  "src/backlabel_verify_service/data/layout_aware_ocr_provider.py",
   "src/backlabel_verify_service/data/mineru_structured_document_parser.py",
   "src/backlabel_verify_service/data/region_detector_factory.py",
 ]

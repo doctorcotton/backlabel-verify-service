@@ -55,3 +55,5 @@ def test_build_field_location_user_prompt_marks_long_text_fields() -> None:
         attempt_index=2,
     )
     assert "长文本字段" in prompt
+    assert "配料:" in prompt
+    assert "扫码赢" in prompt

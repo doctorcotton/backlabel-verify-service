@@ -12,6 +12,32 @@ from backlabel_verify_service.application.models import (
 from backlabel_verify_service.domain.models import BoundingBox
 
 
+def resolve_bounding_box_to_pixels(
+    bbox: BoundingBox,
+    *,
+    image_width: int,
+    image_height: int,
+) -> BoundingBox:
+    # 定位模型合同固定使用归一化坐标；裁剪和扩边前统一还原，避免混入像素边距后被误判。
+    if looks_like_normalized_bounding_box(bbox):
+        return BoundingBox(
+            left=bbox.left * image_width,
+            top=bbox.top * image_height,
+            width=bbox.width * image_width,
+            height=bbox.height * image_height,
+        )
+    return bbox
+
+
+def looks_like_normalized_bounding_box(bbox: BoundingBox) -> bool:
+    return (
+        0.0 <= bbox.left <= 1.0
+        and 0.0 <= bbox.top <= 1.0
+        and 0.0 < bbox.width <= 1.0
+        and 0.0 < bbox.height <= 1.0
+    )
+
+
 class PillowLosslessRegionCropper:
     provider_name = "pillow-lossless-cropper"
 
@@ -49,20 +75,8 @@ class PillowLosslessRegionCropper:
         )
 
     def _resolve_bbox(self, bbox: BoundingBox, image_width: int, image_height: int) -> BoundingBox:
-        # Kimi 这类兼容视觉接口可能返回 0-1 归一化框；本地裁切前统一还原到像素坐标。
-        if self._looks_normalized(bbox):
-            return BoundingBox(
-                left=bbox.left * image_width,
-                top=bbox.top * image_height,
-                width=bbox.width * image_width,
-                height=bbox.height * image_height,
-            )
-        return bbox
-
-    def _looks_normalized(self, bbox: BoundingBox) -> bool:
-        return (
-            0.0 <= bbox.left <= 1.0
-            and 0.0 <= bbox.top <= 1.0
-            and 0.0 < bbox.width <= 1.0
-            and 0.0 < bbox.height <= 1.0
+        return resolve_bounding_box_to_pixels(
+            bbox,
+            image_width=image_width,
+            image_height=image_height,
         )

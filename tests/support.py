@@ -43,9 +43,9 @@ from backlabel_verify_service.domain.models import (
 )
 
 
-class StubPaddleOcrProvider:
-    provider_name = "paddleocr-ppocrv5-server"
-    model_profile = "ppocrv5-server"
+class StubOcrProvider:
+    provider_name = "stub-ocr"
+    model_profile = "stub-ocr"
 
     async def recognize(self, context: PipelineContext) -> OcrProviderResult:
         return OcrProviderResult(
@@ -320,7 +320,7 @@ def build_test_service(
     )
     return builder(
         expected_field_provider=expected_field_provider,
-        ocr_provider=ocr_provider or StubPaddleOcrProvider(),
+        ocr_provider=ocr_provider or StubOcrProvider(),
         block_ocr_provider=block_ocr_provider,
         structured_document_parser=structured_document_parser,
         block_cropper=block_cropper,

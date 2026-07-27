@@ -317,7 +317,7 @@ _FIELD_KEY_LOCATION_HINTS: dict[str, str] = {
     "nutrition_value_column": "定位营养成分表数值列，不要框列标题。",
     "nutrition_label_column": "定位营养成分表项目名称列。",
     "nutrition_main_table": "定位完整营养成分表主体区域。",
-    "ingredients": "定位完整配料段落，包含配料前缀和致敏原信息。",
+    "ingredients": "定位完整配料段落，候选框必须包含可见“配料:”前缀；排除“扫码赢”等促销区域。",
     "promo_copy": "定位完整促销/活动文案段落，不要只框标题行。",
     "standard_and_storage": "定位产品标准号、委托方、地址、贮存条件等完整说明块。",
     "shelf_life": "定位保质期与生产日期说明区域。",

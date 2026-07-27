@@ -12,8 +12,8 @@ from backlabel_verify_service.domain.models import (
 
 
 class StubFallbackOcrProvider:
-    provider_name = "paddleocr-ppocrv5-server"
-    model_profile = "ppocrv5-server"
+    provider_name = "stub-ocr"
+    model_profile = "stub-ocr"
 
     def __init__(self) -> None:
         self.calls = 0

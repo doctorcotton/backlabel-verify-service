@@ -1,7 +1,49 @@
 
+import io
+
+from PIL import Image
+
 from backlabel_verify_service.application.models import TaskKind
+from backlabel_verify_service.application.service import VerificationApplicationService
 from backlabel_verify_service.domain.models import ConsensusStatus
 from tests.support import StubVisionModelClient, build_test_service
+
+
+def _build_png_bytes() -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (160, 90), color="white").save(output, format="PNG")
+    return output.getvalue()
+
+
+async def test_default_consensus_uses_full_image_seed_without_local_ocr() -> None:
+    vision_clients = [
+        StubVisionModelClient(
+            f"vision-provider-{index}",
+            ['{"text":"净含量：600mL","confidence":0.97}'],
+        )
+        for index in range(3)
+    ]
+    service = VerificationApplicationService.build_default(
+        consensus_vision_clients=vision_clients,
+    )
+
+    task = await service.submit_consensus_transcription_task(
+        filename="sample.png",
+        file_bytes=_build_png_bytes(),
+        content_type="image/png",
+        document_id="doc-full-image-consensus",
+        template_id=None,
+        debug=True,
+    )
+    await service.run_task(task.task_id)
+    finished_task = await service.get_task(task.task_id)
+
+    assert finished_task is not None
+    assert finished_task.status == "SUCCEEDED"
+    assert finished_task.consensus_transcription is not None
+    assert finished_task.consensus_transcription.summary.total_block_count == 1
+    assert finished_task.consensus_transcription.blocks[0].final_text == "净含量：600mL"
+    assert all(len(client.requests) == 1 for client in vision_clients)
 
 
 async def test_consensus_transcription_task_uses_majority_without_recheck_for_non_key_mismatch() -> None:

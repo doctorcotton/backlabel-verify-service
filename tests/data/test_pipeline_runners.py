@@ -17,8 +17,8 @@ from backlabel_verify_service.domain.models import (
 
 
 class StubOcrProvider:
-    provider_name = "stub-paddleocr"
-    model_profile = "ppocrv5-server"
+    provider_name = "stub-ocr"
+    model_profile = "stub-ocr"
 
     def __init__(self, *, recognized_text: str = "饮用水，白砂唐") -> None:
         self.calls = 0
@@ -54,7 +54,7 @@ class StubBlockOcrProvider(StubOcrProvider):
     model_profile = "block-ocr"
 
 
-class StubAdaptiveBlockOcrProvider(StubBlockOcrProvider):
+class StubRoutedBlockOcrProvider(StubBlockOcrProvider):
     async def recognize(self, context: PipelineContext):
         result = await super().recognize(context)
         recognized_text_line_cls = __import__("backlabel_verify_service.domain.models", fromlist=["RecognizedTextLine"]).RecognizedTextLine
@@ -199,8 +199,8 @@ def _build_parsed_document(*, text: str, confidence: float | None, block_type: s
     )
 
 
-async def test_paddle_ocr_only_runner_projects_lines_and_emits_raw_ocr_artifact() -> None:
-    runner_cls = getattr(pipeline_runners, "PaddleOcrOnlyRunner", None)
+async def test_ocr_only_runner_projects_lines_and_emits_raw_ocr_artifact() -> None:
+    runner_cls = getattr(pipeline_runners, "OcrOnlyRunner", None)
 
     assert runner_cls is not None
 
@@ -219,14 +219,14 @@ async def test_paddle_ocr_only_runner_projects_lines_and_emits_raw_ocr_artifact(
         "canonical_extraction",
     ]
     assert result.stage_artifacts[2].summary == {
-        "modelProfile": "ppocrv5-server",
+        "modelProfile": "stub-ocr",
         "lineCount": 1,
         "avgConfidence": 0.93,
     }
 
 
-async def test_paddle_ocr_then_llm_runner_streams_field_progress_when_debug_enabled(capsys) -> None:
-    runner_cls = getattr(pipeline_runners, "PaddleOcrThenLlmRunner", None)
+async def test_ocr_then_llm_runner_streams_field_progress_when_debug_enabled(capsys) -> None:
+    runner_cls = getattr(pipeline_runners, "OcrThenLlmRunner", None)
     assert runner_cls is not None
 
     runner = runner_cls(
@@ -247,8 +247,8 @@ async def test_paddle_ocr_then_llm_runner_streams_field_progress_when_debug_enab
     assert "[pipeline] 视觉后处理完成" in captured
 
 
-async def test_paddle_ocr_then_llm_runner_reuses_single_ocr_call() -> None:
-    runner_cls = getattr(pipeline_runners, "PaddleOcrThenLlmRunner", None)
+async def test_ocr_then_llm_runner_reuses_single_ocr_call() -> None:
+    runner_cls = getattr(pipeline_runners, "OcrThenLlmRunner", None)
 
     assert runner_cls is not None
 
@@ -278,8 +278,8 @@ async def test_paddle_ocr_then_llm_runner_reuses_single_ocr_call() -> None:
     assert result.extraction_items[0].llm_corrected_text == "饮用水，白砂糖"
 
 
-async def test_paddle_ocr_only_runner_prefers_high_confidence_mineru_block_text() -> None:
-    runner_cls = getattr(pipeline_runners, "PaddleOcrOnlyRunner", None)
+async def test_ocr_only_runner_prefers_high_confidence_mineru_block_text() -> None:
+    runner_cls = getattr(pipeline_runners, "OcrOnlyRunner", None)
     assert runner_cls is not None
 
     ocr_provider = StubOcrProvider()
@@ -303,8 +303,8 @@ async def test_paddle_ocr_only_runner_prefers_high_confidence_mineru_block_text(
     ]
 
 
-async def test_paddle_ocr_only_runner_falls_back_to_crop_ocr_for_low_confidence_blocks() -> None:
-    runner_cls = getattr(pipeline_runners, "PaddleOcrOnlyRunner", None)
+async def test_ocr_only_runner_falls_back_to_crop_ocr_for_low_confidence_blocks() -> None:
+    runner_cls = getattr(pipeline_runners, "OcrOnlyRunner", None)
     assert runner_cls is not None
 
     ocr_provider = StubOcrProvider(recognized_text="整页 OCR 不该被调用")
@@ -342,8 +342,8 @@ async def test_paddle_ocr_only_runner_falls_back_to_crop_ocr_for_low_confidence_
     ]
 
 
-async def test_paddle_ocr_only_runner_falls_back_to_crop_ocr_for_table_blocks() -> None:
-    runner_cls = getattr(pipeline_runners, "PaddleOcrOnlyRunner", None)
+async def test_ocr_only_runner_falls_back_to_crop_ocr_for_table_blocks() -> None:
+    runner_cls = getattr(pipeline_runners, "OcrOnlyRunner", None)
     assert runner_cls is not None
 
     ocr_provider = StubOcrProvider(recognized_text="整页 OCR 不该被调用")
@@ -374,12 +374,12 @@ async def test_paddle_ocr_only_runner_falls_back_to_crop_ocr_for_table_blocks() 
     ]
 
 
-async def test_paddle_ocr_only_runner_exposes_block_route_debug_summary_in_extract_artifact() -> None:
-    runner_cls = getattr(pipeline_runners, "PaddleOcrOnlyRunner", None)
+async def test_ocr_only_runner_exposes_block_route_debug_summary_in_extract_artifact() -> None:
+    runner_cls = getattr(pipeline_runners, "OcrOnlyRunner", None)
     assert runner_cls is not None
 
     ocr_provider = StubOcrProvider(recognized_text="整页 OCR 不该被调用")
-    block_ocr_provider = StubAdaptiveBlockOcrProvider(recognized_text="饮用水，白砂糖")
+    block_ocr_provider = StubRoutedBlockOcrProvider(recognized_text="饮用水，白砂糖")
     cropper = StubBlockCropper()
     runner = runner_cls(
         ocr_provider=ocr_provider,
@@ -401,12 +401,12 @@ async def test_paddle_ocr_only_runner_exposes_block_route_debug_summary_in_extra
     assert '"protectedZones": ["barcode_digits_zone", "bottom_right_info_zone"]' in extract_artifact.content
 
 
-async def test_paddle_ocr_only_runner_emits_barcode_digits_as_independent_field() -> None:
-    runner_cls = getattr(pipeline_runners, "PaddleOcrOnlyRunner", None)
+async def test_ocr_only_runner_emits_barcode_digits_as_independent_field() -> None:
+    runner_cls = getattr(pipeline_runners, "OcrOnlyRunner", None)
     assert runner_cls is not None
 
     ocr_provider = StubOcrProvider(recognized_text="整页 OCR 不该被调用")
-    block_ocr_provider = StubAdaptiveBlockOcrProvider(recognized_text="饮用水，白砂糖")
+    block_ocr_provider = StubRoutedBlockOcrProvider(recognized_text="饮用水，白砂糖")
     cropper = StubBlockCropper()
     runner = runner_cls(
         ocr_provider=ocr_provider,

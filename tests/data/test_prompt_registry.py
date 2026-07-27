@@ -30,6 +30,7 @@ def test_prompt_registry_builds_stable_manifest_and_expected_visibility_rules() 
     assert "expected text" not in referee_prompt.lower()
     assert "不能纠正文字" in referee_prompt
     assert "不要根据常识补全文字" in ocr_prompt
+    assert "字段名称或前缀" in ocr_prompt
 
 
 def test_build_manifest_digest_is_stable_for_same_prompts() -> None:

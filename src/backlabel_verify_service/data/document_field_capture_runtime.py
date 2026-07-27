@@ -27,6 +27,9 @@ from backlabel_verify_service.data.agent_runtime_settings import (
 from backlabel_verify_service.data.openai_agent_tools import (
     _LONG_TEXT_FIELD_KEYS,
 )
+from backlabel_verify_service.data.lossless_region_cropper import (
+    resolve_bounding_box_to_pixels,
+)
 from backlabel_verify_service.domain.models import BoundingBox
 from backlabel_verify_service.observability.langsmith_tracing import (
     bind_run_metadata,
@@ -82,6 +85,8 @@ class OpenAiDocumentFieldCaptureRuntime:
                 duration_ms=(perf_counter() - started_at) * 1000,
             )
         ]
+        source_image = Image.open(io.BytesIO(image_bytes))
+        image_width, image_height = source_image.size
 
         prepared_fields: list[PreparedFieldCapture] = []
         capture_sheet_items: list[tuple[str, RegionCandidate]] = []
@@ -92,7 +97,12 @@ class OpenAiDocumentFieldCaptureRuntime:
             planned_captures: list[PlannedFieldCapture] = []
             for candidate in deduped_candidates:
                 crop_started_at = perf_counter()
-                padded_candidate = self._expand_candidate(field_plan=field_plan, candidate=candidate)
+                padded_candidate = self._expand_candidate(
+                    field_plan=field_plan,
+                    candidate=candidate,
+                    image_width=image_width,
+                    image_height=image_height,
+                )
                 try:
                     crop = await self._lossless_region_cropper.crop(
                         image_bytes=image_bytes,
@@ -151,8 +161,14 @@ class OpenAiDocumentFieldCaptureRuntime:
         *,
         field_plan: AgentFieldPlan,
         candidate: RegionCandidate,
+        image_width: int,
+        image_height: int,
     ) -> RegionCandidate:
-        bbox = candidate.bounding_box
+        bbox = resolve_bounding_box_to_pixels(
+            candidate.bounding_box,
+            image_width=image_width,
+            image_height=image_height,
+        )
         if field_plan.field_key in _LONG_TEXT_FIELD_KEYS:
             ratio = 0.04
             min_padding = 16.0
