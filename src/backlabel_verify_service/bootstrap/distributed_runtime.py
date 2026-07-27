@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from socket import gethostname
 from uuid import uuid4
 
@@ -24,6 +24,9 @@ from backlabel_verify_service.data.distributed.artifact_store import (
     PostgresArtifactIndexRepository,
 )
 from backlabel_verify_service.data.distributed.database import create_database
+from backlabel_verify_service.data.distributed.pi_model_turn_lease import (
+    RedisPiModelTurnLease,
+)
 from backlabel_verify_service.data.distributed.provider_client import (
     DistributedProviderLeaseClient,
 )
@@ -34,6 +37,10 @@ from backlabel_verify_service.data.distributed.redis_coordination import (
 )
 from backlabel_verify_service.data.distributed.task_repository import (
     PostgresTaskRepository,
+)
+from backlabel_verify_service.data.pi_runtime_settings import (
+    load_pi_runtime_settings,
+    ping_pi_socket,
 )
 from backlabel_verify_service.data.runtime_settings import RuntimeSettings
 from backlabel_verify_service.observability.telemetry import InMemoryTelemetryRecorder
@@ -50,6 +57,7 @@ class DistributedRuntimeResources:
     artifact_store: OssArtifactContentStore
     gate: RedisAdmissionGate
     service: VerificationApplicationService
+    require_pi_sidecar: bool = False
 
     async def readiness(self) -> dict[str, str]:
         checks = {
@@ -57,6 +65,9 @@ class DistributedRuntimeResources:
             "redis": self.gate.ping(),
             "oss": self.artifact_store.ping(),
         }
+        pi_settings = load_pi_runtime_settings()
+        if self.require_pi_sidecar and pi_settings.may_select_pi:
+            checks["pi_sidecar"] = ping_pi_socket(pi_settings)
         outcomes = await asyncio.gather(*checks.values(), return_exceptions=True)
         return {
             name: "ok" if not isinstance(outcome, BaseException) else "failed"
@@ -81,6 +92,21 @@ def build_distributed_runtime(
     redis = Redis.from_url(settings.redis.url, decode_responses=True)
     gate = RedisAdmissionGate(redis, settings.redis)
     provider_lease = RedisProviderLease(redis, settings.redis)
+    pi_settings = load_pi_runtime_settings()
+    pi_lease_settings = replace(
+        settings.redis,
+        provider_limits={
+            **settings.redis.provider_limits,
+            "pi-agent-manager": pi_settings.max_concurrent_runs,
+        },
+    )
+    pi_model_turn_lease = RedisPiModelTurnLease(
+        RedisProviderLease(redis, pi_lease_settings),
+        lease_seconds=max(
+            settings.redis.lease_seconds,
+            pi_settings.run_timeout_seconds + 30,
+        ),
+    )
     agent_settings = load_agent_runtime_settings()
     base_clients = AgentOcrProviderRegistry(settings=agent_settings).list_clients()
     clients = [
@@ -107,6 +133,7 @@ def build_distributed_runtime(
         telemetry_recorder=InMemoryTelemetryRecorder(),
         enable_agent_field_runtime=True,
         load_repo_agent_env=False,
+        pi_model_turn_lease=pi_model_turn_lease,
     )
     return DistributedRuntimeResources(
         settings=settings,
@@ -118,4 +145,5 @@ def build_distributed_runtime(
         artifact_store=artifact_store,
         gate=gate,
         service=VerificationApplicationService(use_case=use_case),
+        require_pi_sidecar=worker_id is not None,
     )

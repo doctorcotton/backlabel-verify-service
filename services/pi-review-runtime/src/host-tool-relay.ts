@@ -44,13 +44,28 @@ export class HostToolRelay {
         if (!result.ok) {
           throw new Error(result.error ?? "Python Host 工具执行失败");
         }
+        const content: Array<Record<string, JsonValue>> = [
+          {
+            type: "text",
+            text: JSON.stringify(result.result ?? {}),
+          },
+        ];
+        const output = result.result?.output;
+        if (
+          output &&
+          typeof output === "object" &&
+          !Array.isArray(output) &&
+          typeof output.imageBase64 === "string" &&
+          typeof output.mimeType === "string"
+        ) {
+          content.push({
+            type: "image",
+            data: output.imageBase64,
+            mimeType: output.mimeType,
+          });
+        }
         return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(result.result ?? {}),
-            },
-          ],
+          content,
           details: {
             ...(result.result ?? {}),
             cacheHit: result.cached ?? false,
@@ -93,10 +108,48 @@ export class HostToolRelay {
     this.pending.clear();
   }
 
+  async updateModelTurnLease(
+    turnId: string,
+    action: "acquire" | "release",
+  ): Promise<void> {
+    const toolCallId = `runtime-lease-${action}-${turnId}`;
+    const result = await this.callHostRaw(toolCallId, {
+      capability: "runtime.provider_lease",
+      implementationId: "python-host-lease",
+      implementationVersion: "1.0.0",
+      arguments: { action, turnId },
+    });
+    if (!result.ok) {
+      throw new Error(result.error ?? `模型 turn lease ${action} 失败`);
+    }
+  }
+
   private callHost(
     toolCallId: string,
     spec: ReviewToolSpec,
     argumentsValue: Record<string, JsonValue>,
+    signal?: AbortSignal,
+  ): Promise<HostToolResult> {
+    return this.callHostRaw(
+      toolCallId,
+      {
+        capability: spec.capability,
+        implementationId: spec.implementationId,
+        implementationVersion: spec.implementationVersion,
+        arguments: argumentsValue,
+      },
+      signal,
+    );
+  }
+
+  private callHostRaw(
+    toolCallId: string,
+    payload: {
+      capability: string;
+      implementationId: string;
+      implementationVersion: string;
+      arguments: Record<string, JsonValue>;
+    },
     signal?: AbortSignal,
   ): Promise<HostToolResult> {
     return new Promise((resolve, reject) => {
@@ -117,10 +170,7 @@ export class HostToolRelay {
           runId: this.runId,
           payload: {
             toolCallId,
-            capability: spec.capability,
-            implementationId: spec.implementationId,
-            implementationVersion: spec.implementationVersion,
-            arguments: argumentsValue,
+            ...payload,
           },
         })}\n`,
         (error) => {

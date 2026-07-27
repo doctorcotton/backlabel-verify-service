@@ -25,6 +25,10 @@ from backlabel_verify_service.data.agent_env_config import (
     backlabel_layout_evidence_max_bytes,
     backlabel_max_upload_bytes,
 )
+from backlabel_verify_service.data.pi_runtime_settings import (
+    load_pi_runtime_settings,
+    ping_pi_socket,
+)
 from backlabel_verify_service.data.runtime_settings import load_runtime_settings
 from backlabel_verify_service.domain.models import (
     ComparisonRule,
@@ -302,7 +306,19 @@ def create_app(service: VerificationApplicationService | None = None) -> FastAPI
     async def ready() -> JSONResponse:
         resources = getattr(app.state, "runtime_resources", None)
         if resources is None:
-            return JSONResponse({"status": "ok", "checks": {"runtime": "memory"}})
+            checks = {"runtime": "memory"}
+            pi_settings = load_pi_runtime_settings()
+            if pi_settings.may_select_pi:
+                try:
+                    await ping_pi_socket(pi_settings)
+                except (OSError, TimeoutError):
+                    checks["pi_sidecar"] = "failed"
+                    return JSONResponse(
+                        status_code=503,
+                        content={"status": "unavailable", "checks": checks},
+                    )
+                checks["pi_sidecar"] = "ok"
+            return JSONResponse({"status": "ok", "checks": checks})
         checks = await resources.readiness()
         ready_status = all(status == "ok" for status in checks.values())
         return JSONResponse(

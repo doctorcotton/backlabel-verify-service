@@ -68,6 +68,9 @@ describe("Pi Sidecar Session", () => {
             );
             await afterToolCall({ ...event, result });
           }
+          for (const listener of listeners) {
+            await listener({ type: "turn_end" });
+          }
           if (aborted) {
             throw new Error("aborted");
           }
@@ -89,6 +92,9 @@ describe("Pi Sidecar Session", () => {
     expect(
       messages
         .filter((item) => item.type === "tool_call")
+        .filter(
+          (item) => item.payload.capability !== "runtime.provider_lease",
+        )
         .map((item) => item.payload.capability),
     ).toEqual(["blocks.inspect", "review.submit"]);
     const finish = messages.find((item) => item.type === "finish");
@@ -98,9 +104,57 @@ describe("Pi Sidecar Session", () => {
       abstain: false,
     });
   });
+
+  it("turn 预算耗尽时保留证据并以 abstained 结束", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "backlabel-pi-budget-"));
+    temporaryDirectories.push(directory);
+    const socketPath = join(directory, "agent.sock");
+    const agentFactory: AgentFactory = () => {
+      const listeners = new Set<(event: unknown) => void | Promise<void>>();
+      let aborted = false;
+      return {
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        async prompt() {
+          for (const listener of listeners) {
+            await listener({ type: "turn_start" });
+            await listener({ type: "turn_end" });
+            await listener({ type: "turn_start" });
+          }
+          if (aborted) {
+            throw new Error("aborted");
+          }
+        },
+        abort() {
+          aborted = true;
+        },
+      };
+    };
+    const server = await startServer({
+      socketPath,
+      maxConcurrentRuns: 1,
+      agentFactory,
+    });
+    const messages = await runClient(socketPath, { maxTurns: 1 });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+
+    const finish = messages.find((item) => item.type === "finish");
+    expect(finish?.payload.status).toBe("abstained");
+    expect(finish?.payload.budgetExhausted).toBe("maxTurns");
+  });
 });
 
-async function runClient(socketPath: string): Promise<ProtocolMessage[]> {
+async function runClient(
+  socketPath: string,
+  budgetOverrides: Partial<{
+    maxTurns: number;
+    maxToolCalls: number;
+    maxProviderToolCalls: number;
+    timeoutMs: number;
+  }> = {},
+): Promise<ProtocolMessage[]> {
   const socket = createConnection(socketPath);
   socket.setEncoding("utf8");
   const messages: ProtocolMessage[] = [];
@@ -188,6 +242,7 @@ async function runClient(socketPath: string): Promise<ProtocolMessage[]> {
           maxToolCalls: 20,
           maxProviderToolCalls: 8,
           timeoutMs: 5_000,
+          ...budgetOverrides,
         },
         manifestDigest: "manifest-digest",
       },

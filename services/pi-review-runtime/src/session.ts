@@ -25,6 +25,7 @@ export class PiReviewSession {
   private toolCallCount = 0;
   private providerToolCallCount = 0;
   private finalSelection: Record<string, JsonValue> | undefined;
+  private budgetReason: string | undefined;
   private finished = false;
 
   constructor(
@@ -108,11 +109,13 @@ export class PiReviewSession {
           this.providerToolCallCount += 1;
         }
         if (this.toolCallCount > start.budgets.maxToolCalls) {
+          this.exhaustBudget("maxToolCalls");
           return { block: true, reason: "max_tool_calls_exhausted" };
         }
         if (
           this.providerToolCallCount > start.budgets.maxProviderToolCalls
         ) {
+          this.exhaustBudget("maxProviderToolCalls");
           return { block: true, reason: "max_provider_tool_calls_exhausted" };
         }
         this.emitEvent("tool_before", {
@@ -137,9 +140,25 @@ export class PiReviewSession {
       if (eventType === "turn_start") {
         this.turnCount += 1;
         if (this.turnCount > start.budgets.maxTurns) {
-          this.emitEvent("budget_exhausted", { budget: "maxTurns" });
-          this.agent?.abort();
+          this.exhaustBudget("maxTurns");
+          return;
         }
+        await this.relay?.updateModelTurnLease(
+          String(this.turnCount),
+          "acquire",
+        );
+        this.emitEvent("model_turn_lease_acquired", {
+          turn: this.turnCount,
+        });
+      }
+      if (eventType === "turn_end") {
+        await this.relay?.updateModelTurnLease(
+          String(this.turnCount),
+          "release",
+        );
+        this.emitEvent("model_turn_lease_released", {
+          turn: this.turnCount,
+        });
       }
       if (
         eventType === "agent_start" ||
@@ -149,12 +168,16 @@ export class PiReviewSession {
         eventType === "tool_execution_start" ||
         eventType === "tool_execution_end"
       ) {
-        this.emitEvent(eventType, {});
+        this.emitEvent(
+          eventType,
+          eventType === "agent_end"
+            ? { tokenUsage: readTokenUsage(event) }
+            : {},
+        );
       }
     });
     this.timeout = setTimeout(() => {
-      this.emitEvent("budget_exhausted", { budget: "timeout" });
-      this.cancel("运行超时");
+      this.exhaustBudget("timeout");
     }, start.budgets.timeoutMs);
     this.write({
       protocol: PROTOCOL_VERSION,
@@ -177,30 +200,49 @@ export class PiReviewSession {
         ],
       );
       if (!this.finished) {
-        this.write({
-          protocol: PROTOCOL_VERSION,
-          type: "finish",
-          runId: this.runId!,
-          payload: {
-            status: this.finalSelection ? "submitted" : "abstained",
-            selection: this.finalSelection ?? {},
-            usage: {
-              turns: this.turnCount,
-              toolCalls: this.toolCallCount,
-              providerToolCalls: this.providerToolCallCount,
-            },
-          },
-        });
-        this.finish();
+        this.finishWithEvidence();
       }
     } catch (error) {
       if (!this.finished) {
-        this.fail(
-          "agent_run_failed",
-          error instanceof Error ? error.message : String(error),
-        );
+        if (this.budgetReason) {
+          this.finishWithEvidence();
+        } else {
+          this.fail(
+            "agent_run_failed",
+            error instanceof Error ? error.message : String(error),
+          );
+        }
       }
     }
+  }
+
+  private exhaustBudget(reason: string): void {
+    if (this.budgetReason) {
+      return;
+    }
+    this.budgetReason = reason;
+    this.emitEvent("budget_exhausted", { budget: reason });
+    this.agent?.abort();
+    this.relay?.abortAll(`预算耗尽: ${reason}`);
+  }
+
+  private finishWithEvidence(): void {
+    this.write({
+      protocol: PROTOCOL_VERSION,
+      type: "finish",
+      runId: this.runId!,
+      payload: {
+        status: this.finalSelection ? "submitted" : "abstained",
+        selection: this.finalSelection ?? {},
+        budgetExhausted: this.budgetReason ?? null,
+        usage: {
+          turns: this.turnCount,
+          toolCalls: this.toolCallCount,
+          providerToolCalls: this.providerToolCallCount,
+        },
+      },
+    });
+    this.finish();
   }
 
   private cancel(reason: string): void {
@@ -282,4 +324,26 @@ function readToolResult(
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readTokenUsage(event: unknown): Record<string, JsonValue> {
+  if (!isObject(event) || !Array.isArray(event.messages)) {
+    return {};
+  }
+  let input = 0;
+  let output = 0;
+  let totalTokens = 0;
+  for (const message of event.messages) {
+    if (!isObject(message) || !isObject(message.usage)) {
+      continue;
+    }
+    input += numeric(message.usage.input);
+    output += numeric(message.usage.output);
+    totalTokens += numeric(message.usage.totalTokens);
+  }
+  return { input, output, totalTokens };
+}
+
+function numeric(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }

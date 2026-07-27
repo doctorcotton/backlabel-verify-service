@@ -18,6 +18,15 @@ async def _run() -> None:
     settings = load_runtime_settings()
     worker_id = f"{gethostname()}-{uuid4().hex[:8]}"
     resources = build_distributed_runtime(settings, worker_id=worker_id)
+    readiness = await resources.readiness()
+    failed_checks = [
+        name for name, status in readiness.items() if status != "ok"
+    ]
+    if failed_checks:
+        await resources.close()
+        raise RuntimeError(
+            f"Worker readiness 检查失败: {','.join(failed_checks)}"
+        )
     worker = BacklabelWorker(resources, worker_id=worker_id)
     loop = asyncio.get_running_loop()
     for event in (signal.SIGINT, signal.SIGTERM):
