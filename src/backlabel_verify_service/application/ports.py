@@ -339,6 +339,7 @@ class BlockWorkflowRuntime(Protocol):
         task_id: str,
         trace_id: str,
         debug: bool,
+        task_log_manager: TaskLogManager,
     ) -> BlockAgentExecution: ...
 
 

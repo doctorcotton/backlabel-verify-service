@@ -39,6 +39,11 @@ class TaskKind(StrEnum):
     AGENT_BLOCK_VERIFICATION = "AGENT_BLOCK_VERIFICATION"
 
 
+class AgentRuntimeEngine(StrEnum):
+    OPENAI_AGENTS = "openai_agents"
+    PI_AGENT = "pi_agent"
+
+
 @dataclass(slots=True)
 class VerificationTask:
     task_id: str
@@ -64,6 +69,8 @@ class VerificationTask:
     artifacts: list[ArtifactReference] = field(default_factory=list)
     expected_fields_input: list[ExpectedFieldInput] = field(default_factory=list)
     expected_full_text: str | None = None
+    # 任务提交时冻结，确保 Worker 重试不会切换 Agent Runtime。
+    agent_runtime_engine: AgentRuntimeEngine | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -533,3 +540,11 @@ class BlockAgentExecution:
     decisions: list[ChunkDecisionOutcome]
     manager_notes: str | None = None
     stage_metrics: list[StageMetricRecord] = field(default_factory=list)
+    runtime_artifacts: list["AgentRuntimeArtifact"] = field(default_factory=list)
+
+
+@dataclass(slots=True, frozen=True)
+class AgentRuntimeArtifact:
+    name: str
+    content: str
+    summary: dict[str, object] = field(default_factory=dict)
